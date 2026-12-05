@@ -1,6 +1,6 @@
 # Vacuum controls
 
-Each vacuum has one compact `custom:vacuum-control-card` on the existing dashboard. The card shows the robot, its state, battery and current floor. Opening it displays the map and local ordered cleaning plan in a modal; it does not navigate to a separate dashboard.
+Each vacuum has one compact `custom:vacuum-control-card` on the existing dashboard. The card shows the robot, its state, battery and current floor. Opening it displays the map and local ordered cleaning plan in a modal; it stays on the current dashboard.
 
 Configure a fixed vacuum entity:
 
@@ -49,7 +49,7 @@ Zones use the geometry's calibration to convert between displayed coordinates an
 
 ## Device settings
 
-The gear button opens a separate settings dialog, keeping the main cleaning popup focused on the map and plan. Controls are grouped into cleaning, power, carpets, navigation/AI, dock, maintenance, voice, maps and general settings.
+The gear button opens a separate settings dialog. The main cleaning popup contains the map and plan. Controls are grouped into cleaning, power, carpets, navigation/AI, dock, maintenance, voice, maps and general settings.
 
 Only capabilities bound to this vacuum's actual Home Assistant device are shown. Switches, selects, numbers and time settings use their native HA services after an explicit user action. Maintenance sensors are read-only; resetting a consumable counter requires the displayed confirmation. Unavailable controls remain visibly disabled. Opening the dialog, reading state or rendering screenshots does not call a device service.
 
@@ -80,7 +80,7 @@ Deploy these modules together:
 
 Register only the card entry point as a Lovelace JavaScript module. Its imports carry the same release version to prevent a stale model, geometry or settings module from mixing with a new card. Preserve unrelated dashboard resources and configuration.
 
-Use supported Home Assistant APIs for registry bindings and stored Lovelace dashboards. Do not edit `.storage`. Validate changed YAML and resources before any necessary reload through the repository's supported deployment workflow. Static frontend updates do not themselves require a Home Assistant restart.
+Use supported Home Assistant APIs for registry bindings and stored Lovelace dashboards. Do not edit `.storage`. Validate changed YAML and resources before any necessary reload through the repository's supported deployment workflow. Updating these static frontend modules does not require a Home Assistant restart.
 
 ## Verification
 
@@ -93,5 +93,7 @@ node --test tests/vacuum_control_card_test.mjs
 It covers ordered room/zone targets, empty-plan whole-floor launches, suction/mode validation, stale-map rejection, automatic preflight races, duplicate launch suppression, pointer taps and map-to-list insertion, touch handle reordering, continuous pinch and two-finger pan, zone-edit cancellation, pad-state messaging and settings service construction.
 
 Browser verification uses an isolated synthetic map fixture for layout and local interactions, then the actual Home Assistant UI for deployment acceptance. Keep private house maps out of public evidence. Physical vacuum commands, voice-pack installation and audible speaker tests are separate from frontend QA and must not be issued silently.
+
+The native CI browser job runs `node tests/vacuum_control_browser.cjs` with Playwright. It sends real Chromium touch events against a synthetic map and uploads mobile screenshots, source hashes and the assertion log as `vacuum-control-browser-evidence`. The fixture has no Home Assistant credentials and cannot issue a real vacuum command.
 
 Wider integration, regression and review checks run through the repository's established CI.

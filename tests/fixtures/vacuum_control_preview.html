@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vacuum UI synthetic fixture</title>
+<style>
+:root{--primary-text-color:#19232f;--secondary-text-color:#657280;--card-background-color:#fff;--secondary-background-color:#f0f5f6;--divider-color:#dce5e9;--primary-color:#138a9b;--text-primary-color:#fff}
+body{margin:0;background:#e8eef0;font-family:Arial,sans-serif;padding:18px;box-sizing:border-box}main{max-width:440px;margin:0 auto}h1{font-size:22px;margin:12px 0 18px}.sample{height:100px;margin-bottom:16px;border-radius:18px;background:#f8fafb;padding:18px;box-sizing:border-box;color:#657280}
+</style>
+<main><h1>Дом</h1><div class="sample">Растения</div><vacuum-control-card></vacuum-control-card></main>
+<script type="module">
+import {maskSha256} from "/www/vacuum-control/vacuum-map-geometry.js";
+import "/www/vacuum-control/vacuum-control-card.js";
+customElements.define("ha-icon",class extends HTMLElement {
+ connectedCallback(){this.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="8" r="2.5" fill="none" stroke="currentColor"/><path d="M5 15h14" stroke="currentColor" stroke-width="1.5"/></svg>'}
+});
+const width=70,height=52,mask=new Uint8Array(width*height),data={};
+for(let x=3;x<67;x++)for(let y=3;y<49;y++){
+ let id=x<25?(y<25?1:2):x<42?3:4;
+ if((x<10&&y>42)||(x>58&&y<10)||(x>=25&&x<42&&y>30))continue;
+ mask[x*height+y]=id;
+ (data[id]??=[]).push(x,y,1);
+}
+const payload={saved_map_id:1,size:[0,0,0,0,width,height,50,0],data,segments:[[1,500,500],[2,600,1800],[3,1500,700],[4,2600,1500]]};
+const pads=new URLSearchParams(location.search).get("pads")==="1";
+const robot={entity_id:"vacuum.fixture",name:"Пылесос",map_id:"fixture-map-a",source_map_id:"1",
+ map_data_url:"/api/camera_map_data_proxy/camera.fixture?saved=true&index=1",
+ map_mask:{width,height,grid_size:50,sha256:maskSha256(mask)},floor:"Первый этаж",floor_id:"first",
+ rooms:[{id:1,name:"Кухня"},{id:2,name:"Спальня"},{id:3,name:"Коридор"},{id:4,name:"Гостиная"}],
+ modes:pads?["vacuum_only","vacuum_and_mop"]:["vacuum_only"],mop_pad_installed:pads,
+ wet_unavailable_reason:pads?null:"mop_pads_missing",suction_levels:[],
+};
+robot.suction_levels=["quiet","standard","strong","turbo"];robot.suction_level="standard";
+robot.controls=[
+ {entity_id:"switch.fixture_carpet",kind:"switch",name:"Усиление на коврах",group:"carpet",state:"on",available:true},
+ {entity_id:"switch.fixture_ai",kind:"switch",name:"Распознавание препятствий",group:"ai",state:"on",available:true},
+ {entity_id:"number.fixture_volume",kind:"number",name:"Громкость пылесоса",group:"voice",state:"65",available:true,min:0,max:100,step:1,unit:"%"},
+ {entity_id:"sensor.fixture_filter",kind:"sensor",name:"Ресурс фильтра",group:"maintenance",state:"82",unit:"%",available:true},
+ {entity_id:"time.fixture_dnd",kind:"time",name:"Начало тихого режима",group:"general",state:"22:00:00",available:true},
+];
+const states={"vacuum.fixture":{state:"docked",attributes:{battery_level:96}},
+ "sensor.vacuum_voice":{state:"ready",attributes:{robots:[robot],queue:[],queue_status:"idle"}}};
+for(const c of robot.controls)states[c.entity_id]={state:c.state,attributes:{}};
+robot.voice_pack={supported:true,service:"dreame_vacuum.vacuum_install_voice_pack",prepare_service:"vacuum_voice.prepare_voice_pack",max_size:33554432};
+const hass={user:{is_admin:true},states,services:{vacuum_voice:{start_queue:{},cancel:{}}},fetchWithAuth:async()=>new Response(JSON.stringify(payload)),
+ callWS:async(msg)=>{window.fixtureCalls.push(msg);return{response:msg.service==="prepare_voice_pack"?{ok:true,status:"prepared",package:{url:msg.service_data.url,lang_id:msg.service_data.lang_id,filename:"fixture.pkg",size:1024,md5:"a".repeat(32),compatibility:"unverified"}}:{ok:true,message:"Fixture only"}}},
+ callService:async(...args)=>{window.fixtureCalls.push(args)},
+};
+window.fixtureCalls=[];window.fixtureRobot=robot;window.fixtureHass=hass;
+const card=document.querySelector("vacuum-control-card");
+card.setConfig({entity:"vacuum.fixture"});card.hass=hass;window.fixtureCard=card;
+</script>

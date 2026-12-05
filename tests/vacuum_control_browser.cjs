@@ -1,0 +1,232 @@
+#!/usr/bin/env node
+/** Native CI browser evidence. All robot/map data and service responses are synthetic. */
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const http = require("node:http");
+const crypto = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const { chromium } = require("playwright");
+
+const root = path.resolve(__dirname, "..");
+const output = path.resolve(process.env.VACUUM_BROWSER_OUTPUT || "/tmp/vacuum-control-browser-output");
+fs.mkdirSync(output, { recursive: true });
+const logPath = path.join("/tmp", "vacuum-control-browser-" + Date.now() + "-" + process.pid + ".log");
+fs.writeFileSync(logPath, "", { mode: 0o600 });
+const started = Date.now();
+function log(message) {
+  const line = new Date().toISOString() + " " + message;
+  process.stdout.write(line + "\n");
+  fs.appendFileSync(logPath, line + "\n");
+}
+const files = [
+  "vacuum-control-card.js", "vacuum-control-model.js",
+  "vacuum-map-geometry.js", "vacuum-control-settings.js",
+];
+const evidence = { synthetic: true, viewport: { width: 440, height: 956 }, checks: [], screenshots: [] };
+let browser;
+let page;
+let server;
+const pageErrors = [];
+
+function startServer() {
+  server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, "http://fixture.invalid").pathname;
+    let filename;
+    if (pathname === "/") filename = path.join(root, "tests/fixtures/vacuum_control_preview.html");
+    const asset = pathname.replace("/www/vacuum-control/", "");
+    if (pathname.startsWith("/www/vacuum-control/") && files.includes(asset)) {
+      filename = path.join(root, "www/vacuum-control", asset);
+    }
+    if (!filename) { response.writeHead(404).end(); return; }
+    response.setHeader("Content-Type", filename.endsWith(".js") ? "text/javascript" : "text/html");
+    response.setHeader("Cache-Control", "no-store");
+    response.end(fs.readFileSync(filename));
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve("http://127.0.0.1:" + server.address().port));
+  });
+}
+
+async function screenshot(name) {
+  await page.screenshot({ path: path.join(output, name), fullPage: false });
+  evidence.screenshots.push(name);
+  log("Saved " + name);
+}
+
+async function draftIds() {
+  return page.evaluate(() => window.fixtureCard._draft.map((entry) => entry.task.segments?.[0] ?? "zone"));
+}
+
+async function roomCenter(id) {
+  return page.evaluate((roomId) => {
+    const card = window.fixtureCard;
+    const geometry = card._geometry;
+    const room = geometry.rooms.find((item) => item.segment_id === roomId);
+    const rect = card.shadowRoot.querySelector("#map-svg").getBoundingClientRect();
+    const scale = Math.min(rect.width / geometry.width, rect.height / geometry.height);
+    return {
+      x: rect.left + (rect.width - geometry.width * scale) / 2 + room.label_point[0] * scale,
+      y: rect.top + (rect.height - geometry.height * scale) / 2 + room.label_point[1] * scale,
+    };
+  }, id);
+}
+
+async function touchDrag(cdp, start, end) {
+  const contact = (point) => ({ id: 1, x: point.x, y: point.y, radiusX: 2, radiusY: 2, force: 1 });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [contact(start)] });
+  for (let step = 1; step <= 8; step += 1) {
+    const point = { x: start.x + (end.x - start.x) * step / 8, y: start.y + (end.y - start.y) * step / 8 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [contact(point)] });
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+async function verifyLayout() {
+  const result = await page.evaluate(() => {
+    const shadow = window.fixtureCard.shadowRoot;
+    const workspace = shadow.querySelector(".workspace");
+    const dialog = shadow.querySelector("#dialog").getBoundingClientRect();
+    const footer = shadow.querySelector(".footer").getBoundingClientRect();
+    const labels = [...shadow.querySelectorAll(".map-label")].map((item) => ({
+      text: item.textContent, box: item.getBoundingClientRect().toJSON(),
+    }));
+    return {
+      documentWidth: document.documentElement.scrollWidth,
+      workspaceWidth: workspace.clientWidth, workspaceScrollWidth: workspace.scrollWidth,
+      dialog: dialog.toJSON(), footer: footer.toJSON(), labels,
+    };
+  });
+  assert.equal(result.documentWidth, 440);
+  assert.ok(result.workspaceScrollWidth <= result.workspaceWidth + 1);
+  assert.ok(result.dialog.left >= 0 && result.dialog.right <= 440);
+  assert.ok(result.footer.bottom <= 956 && result.footer.top >= 0);
+  assert.equal(new Set(result.labels.map((item) => item.text)).size, result.labels.length);
+  for (const [index, label] of result.labels.entries()) {
+    for (const other of result.labels.slice(index + 1)) {
+      const a = label.box, b = other.box;
+      assert.ok(!(a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top),
+        "Room labels overlap: " + label.text + ", " + other.text);
+    }
+  }
+  evidence.layout = result;
+  evidence.checks.push("440px layout: no horizontal overflow, sticky controls visible, room labels unique and disjoint");
+  log(evidence.checks.at(-1));
+}
+
+async function verifyPinch(cdp) {
+  const map = await page.locator("#map-svg").boundingBox();
+  const center = { x: map.x + map.width / 2, y: map.y + map.height / 2 };
+  const touches = (spread, dy) => [
+    { id: 1, x: center.x - spread, y: center.y + dy },
+    { id: 2, x: center.x + spread, y: center.y + dy },
+  ];
+  const before = await draftIds();
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touches(35, 0) });
+  const scales = [];
+  for (const [spread, dy] of [[40, 2], [48, 5], [60, 9], [70, 14]]) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touches(spread, dy) });
+    scales.push(await page.evaluate(() => window.fixtureCard._view.scale));
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  assert.ok(scales[0] > 1 && scales.at(-1) > scales[0]);
+  assert.ok(new Set(scales.map((value) => value.toFixed(3))).size >= 3, "Pinch must update continuously");
+  assert.deepEqual(await draftIds(), before, "Pinch must not append a pending first-finger room");
+  evidence.pinchScales = scales;
+  evidence.checks.push("Real two-finger touch events continuously zoom without adding a room");
+  await page.getByRole("button", { name: "Показать всю карту", exact: true }).click();
+  log(evidence.checks.at(-1));
+}
+
+async function verifyOrder(cdp) {
+  for (const id of [1, 4]) {
+    const center = await roomCenter(id);
+    await page.touchscreen.tap(center.x, center.y);
+  }
+  assert.deepEqual(await draftIds(), [1, 4]);
+  const handles = page.locator(".draft .handle");
+  const first = await handles.nth(0).boundingBox();
+  const second = await handles.nth(1).boundingBox();
+  await touchDrag(cdp,
+    { x: first.x + first.width / 2, y: first.y + first.height / 2 },
+    { x: second.x + second.width / 2, y: second.y + second.height - 2 });
+  assert.deepEqual(await draftIds(), [4, 1], "Touch handle reorder must change the submitted order");
+  await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
+  const source = await roomCenter(2);
+  const firstRow = await page.locator(".draft .step").first().boundingBox();
+  await touchDrag(cdp, source, { x: firstRow.x + firstRow.width / 2, y: firstRow.y + 4 });
+  assert.deepEqual(await draftIds(), [2, 4, 1], "Map room drop must insert at the chosen position");
+  await page.getByRole("button", { name: "＋ Зона", exact: true }).click();
+  assert.deepEqual(await draftIds(), [2, 4, 1, "zone"]);
+  evidence.checks.push("Real touch taps, list reorder and map-to-list drop preserve explicit order; Add zone adds one serial target");
+  log(evidence.checks.at(-1));
+  await verifyLayout();
+  await screenshot("mobile-ordered-plan.png");
+}
+
+async function verifySettings() {
+  await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
+  await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
+  assert.equal(await page.getByRole("switch", { name: "Усиление на коврах", exact: true }).isChecked(), true);
+  await screenshot("mobile-settings.png");
+  await page.locator("vacuum-control-settings summary").click();
+  await page.locator("#pack-url").fill("https://fixture.invalid/fixture.pkg");
+  await page.locator("#pack-language").fill("101");
+  await page.getByRole("button", { name: "Подготовить пакет", exact: true }).click();
+  await page.locator("#prepared-package").waitFor({ state: "visible" });
+  const calls = await page.evaluate(() => window.fixtureCalls);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].domain, "vacuum_voice");
+  assert.equal(calls[0].service, "prepare_voice_pack");
+  assert.equal(await page.getByRole("button", { name: "Установить озвучку", exact: true }).isEnabled(), true);
+  await page.locator("#pack-url").fill("https://fixture.invalid/changed.pkg");
+  assert.equal(await page.locator("#prepared-package").isVisible(), false);
+  evidence.checks.push("Settings rendering makes no device call; voice preparation is separate from installation and edits invalidate it");
+  log(evidence.checks.at(-1));
+}
+
+async function main() {
+  log("Starting synthetic mobile browser evidence; log=" + logPath);
+  const url = await startServer();
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    viewport: evidence.viewport, deviceScaleFactor: 1, isMobile: true, hasTouch: true,
+    locale: "ru-RU",
+  });
+  page = await context.newPage();
+  page.on("pageerror", (error) => { pageErrors.push(error.message); log("Page error: " + error.message); });
+  await page.goto(url);
+  await page.getByRole("button", { name: /Открыть карту уборки/ }).waitFor();
+  await screenshot("mobile-compact-card.png");
+  await page.getByRole("button", { name: /Открыть карту уборки/ }).click();
+  await page.getByRole("button", { name: "Добавить Кухня в план", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Влажная", exact: true }).isEnabled(), false);
+  await page.getByText("Для влажной уборки установите моющие насадки", { exact: false }).waitFor();
+  await verifyLayout();
+  await screenshot("mobile-empty-plan.png");
+  const cdp = await context.newCDPSession(page);
+  await verifyPinch(cdp);
+  await verifyOrder(cdp);
+  assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
+  await verifySettings();
+  assert.deepEqual(pageErrors, []);
+  evidence.commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  evidence.sources = Object.fromEntries(files.map((name) => [
+    name, crypto.createHash("sha256").update(fs.readFileSync(path.join(root, "www/vacuum-control", name))).digest("hex"),
+  ]));
+  evidence.elapsed_ms = Date.now() - started;
+  fs.writeFileSync(path.join(output, "evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
+  log("All browser checks passed");
+}
+
+main().catch(async (error) => {
+  process.exitCode = 1;
+  log("FAILED " + error.stack);
+  if (page) await page.screenshot({ path: path.join(output, "failure.png") }).catch(() => {});
+}).finally(async () => {
+  if (browser) await browser.close();
+  if (server) await new Promise((resolve) => server.close(resolve));
+  log("Completed rc=" + (process.exitCode || 0) + " elapsed_ms=" + (Date.now() - started) + " log=" + logPath);
+  fs.copyFileSync(logPath, path.join(output, "browser.log"));
+});
