@@ -1,5 +1,5 @@
 import {
-  MODES, MAX_TASKS, SUCTION_LABELS, modeAvailable, mapIdentity, draftTarget,
+  MODES, MAX_TASKS, SUCTION_LABELS, floorLabel, modeAvailable, mapIdentity, draftTarget,
   targetIsFresh, launchTasks, insertDraft, moveDraft, insertionIndex,
   fitMapRect, mapPoint, clampView, startPinch, updatePinch, zoneToMap, zoneToVacuum,
 } from "./vacuum-control-model.js?v=20261205.1";
@@ -288,7 +288,7 @@ export class VacuumControlCard extends HTMLElement {
     const title = this._config.title || robot?.name || entity?.attributes?.friendly_name || "Пылесос";
     this._els["card-title"].textContent = title;
     this._els["popup-title"].textContent = title;
-    const floor = robot?.floor || robot?.map_name;
+    const floor = floorLabel(robot?.floor) || robot?.map_name;
     const text = robot ? this._stateText() + (floor ? " · " + floor : "") :
       (this._selected ? "Ожидается каталог уборки" : "Укажите пылесос в настройках карточки");
     this._els["card-state"].textContent = text;
@@ -322,7 +322,7 @@ export class VacuumControlCard extends HTMLElement {
     const robot = this._robot();
     const maps = robot?.maps ?? [];
     const selected = maps.find((map) => map.selected);
-    this._els.floor.textContent = robot?.floor || selected?.floor || robot?.map_name || "Текущая карта";
+    this._els.floor.textContent = floorLabel(robot?.floor || selected?.floor) || robot?.map_name || "Текущая карта";
     const hasOptions = maps.length > 1;
     this._els.floor.hidden = hasOptions;
     this._els["floor-select"].hidden = !hasOptions;
@@ -330,7 +330,7 @@ export class VacuumControlCard extends HTMLElement {
     if (signature === this._floorSignature) return;
     this._floorSignature = signature;
     this._els["floor-select"].replaceChildren(...maps.map((map) => {
-      const option = node("option", map.floor || map.name || "Карта");
+      const option = node("option", floorLabel(map.floor) || map.name || "Карта");
       option.value = String(map.source_map_id);
       option.selected = Boolean(map.selected);
       // Viewing a map never physically switches the vacuum's active map.

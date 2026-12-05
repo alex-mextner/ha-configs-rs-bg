@@ -8,6 +8,11 @@ export const SUCTION_LABELS = Object.freeze({
   quiet: "Тихая", standard: "Обычная", strong: "Сильная", turbo: "Турбо",
 });
 
+export function floorLabel(value) {
+  const label = String(value ?? "").trim();
+  return /^-?\d+$/.test(label) ? "Этаж " + label : label;
+}
+
 export function modeAvailable(robot, mode) {
   return Object.hasOwn(MODES, mode) && Array.isArray(robot?.modes) && robot.modes.includes(mode);
 }

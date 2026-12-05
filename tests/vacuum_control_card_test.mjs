@@ -40,6 +40,13 @@ function entry(id, current = robot) {
     task: model.draftTarget(current, "segments", id) };
 }
 
+test("numeric HA floor names are understandable without changing meaningful names", () => {
+  for (const value of ["1", "2", "0", "-1", 1]) assert.equal(model.floorLabel(value), "Этаж " + value);
+  assert.equal(model.floorLabel("Первый этаж"), "Первый этаж");
+  assert.equal(model.floorLabel("Квартира 1"), "Квартира 1");
+  assert.equal(model.floorLabel(null), "");
+});
+
 test("room taps keep exact click order and each room is a separate job", () => {
   const draft = [entry(2), entry(1)];
   const tasks = model.launchTasks(robot, "vacuum_and_mop", draft, "strong");
@@ -204,6 +211,22 @@ function controller() {
   card._syncContext();
   return card;
 }
+
+test("compact and popup titles remain bound to the configured robot when catalog order changes", () => {
+  const card = controller();
+  const selected = { ...robot, name: "Колян" };
+  card._robots = [{ ...robot, entity_id: "vacuum.other", name: "Другой пылесос" }, selected];
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open"]) card._els[id] = element();
+  card._updateSummary();
+  assert.equal(card._els["card-title"].textContent, "Колян");
+  assert.equal(card._els["popup-title"].textContent, "Колян");
+  assert.match(card._els.open.attributes["aria-label"], /^Колян\./);
+  card._robots = [];
+  card._hass.states[robot.entity_id].attributes.friendly_name = "Колян";
+  card._updateSummary();
+  assert.equal(card._els["popup-title"].textContent, "Колян");
+  assert.equal(card._selected, robot.entity_id);
+});
 
 test("one Dry/Wet click validates and dispatches the exact same ordered plan", async () => {
   const card = controller();
@@ -446,6 +469,19 @@ function settingsController() {
   };
   return panel;
 }
+
+test("voice preparation remains available when actual mop pads are missing", () => {
+  const panel = settingsController();
+  panel._preparingVoice = false;
+  panel._robot.mop_pad_installed = false;
+  panel._robot.wet_unavailable_reason = "mop_pads_missing";
+  panel._robot.modes = ["vacuum_only"];
+  for (const id of ["voice-pack", "voice-current", "empty"]) panel._els[id] = element();
+  panel._renderVoice(true);
+  assert.equal(panel._els["voice-pack"].hidden, false);
+  assert.equal(panel._els["prepare-voice"].disabled, false);
+  assert.deepEqual(panel.calls, []);
+});
 
 test("voice preparation computes metadata without installing; installation needs a separate action", async () => {
   const panel = settingsController();

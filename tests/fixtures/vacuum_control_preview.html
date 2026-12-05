@@ -22,9 +22,9 @@ for(let x=3;x<67;x++)for(let y=3;y<49;y++){
 }
 const payload={saved_map_id:1,size:[-25,-25,0,0,width,height,50,0],data,segments:[[1,500,500],[2,600,1800],[3,1500,700],[4,2600,1500]]};
 const pads=new URLSearchParams(location.search).get("pads")==="1";
-const robot={entity_id:"vacuum.fixture",name:"Пылесос",map_id:"fixture-map-a",source_map_id:"1",
+const robot={entity_id:"vacuum.fixture",name:"Колян",map_id:"fixture-map-a",source_map_id:"1",
  map_data_url:"/api/camera_map_data_proxy/camera.fixture?saved=true&index=1",
- map_mask:{width,height,grid_size:50,left:-25,top:-25,original_left:0,original_top:0,rotation:0,sha256:maskSha256(mask)},floor:"Первый этаж",floor_id:"first",
+ map_mask:{width,height,grid_size:50,left:-25,top:-25,original_left:0,original_top:0,rotation:0,sha256:maskSha256(mask)},floor:"1",floor_id:"first",
  rooms:[{id:1,name:"Кухня"},{id:2,name:"Спальня"},{id:3,name:"Коридор"},{id:4,name:"Гостиная"}],
  modes:pads?["vacuum_only","vacuum_and_mop"]:["vacuum_only"],mop_pad_installed:pads,
  wet_unavailable_reason:pads?null:"mop_pads_missing",suction_levels:[],
@@ -37,10 +37,10 @@ robot.controls=[
  {entity_id:"sensor.fixture_filter",kind:"sensor",name:"Ресурс фильтра",group:"maintenance",state:"82",unit:"%",available:true},
  {entity_id:"time.fixture_dnd",kind:"time",name:"Начало тихого режима",group:"general",state:"22:00:00",available:true},
 ];
-const states={"vacuum.fixture":{state:"docked",attributes:{battery_level:96}},
+const states={"vacuum.fixture":{state:"docked",attributes:{battery_level:96,friendly_name:"Колян"}},
  "sensor.vacuum_voice":{state:"ready",attributes:{robots:[robot],queue:[],queue_status:"idle"}}};
 for(const c of robot.controls)states[c.entity_id]={state:c.state,attributes:{}};
-robot.voice_pack={supported:true,service:"dreame_vacuum.vacuum_install_voice_pack",prepare_service:"vacuum_voice.prepare_voice_pack",max_size:33554432};
+robot.voice_pack={supported:true,service:"dreame_vacuum.vacuum_install_voice_pack",prepare_service:"vacuum_voice.prepare_voice_pack",max_size:33554432,current_packet_id:"EN",current_language:null};
 const hass={user:{is_admin:true},states,services:{vacuum_voice:{start_queue:{},cancel:{}}},fetchWithAuth:async()=>new Response(JSON.stringify(payload)),
  callWS:async(msg)=>{window.fixtureCalls.push(msg);return{response:msg.service==="prepare_voice_pack"?{ok:true,status:"prepared",package:{url:msg.service_data.url,lang_id:msg.service_data.lang_id,filename:"fixture.pkg",size:1024,md5:"a".repeat(32),compatibility:"unverified"}}:{ok:true,message:"Fixture only"}}},
  callService:async(...args)=>{window.fixtureCalls.push(args)},

@@ -170,9 +170,12 @@ async function verifySettings() {
   await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
   assert.equal(await page.getByRole("switch", { name: "Усиление на коврах", exact: true }).isChecked(), true);
   await screenshot("mobile-settings.png");
+  assert.equal(await page.evaluate(() => window.fixtureRobot.mop_pad_installed), false);
   await page.locator("vacuum-control-settings summary").click();
+  await page.getByText("Установлен пакет EN", { exact: true }).waitFor();
   await page.locator("#pack-url").fill("https://fixture.invalid/fixture.pkg");
   await page.locator("#pack-language").fill("101");
+  await screenshot("mobile-voice-source.png");
   await page.getByRole("button", { name: "Подготовить пакет", exact: true }).click();
   await page.locator("#prepared-package").waitFor({ state: "visible" });
   const calls = await page.evaluate(() => window.fixtureCalls);
@@ -180,6 +183,8 @@ async function verifySettings() {
   assert.equal(calls[0].domain, "vacuum_voice");
   assert.equal(calls[0].service, "prepare_voice_pack");
   assert.equal(await page.getByRole("button", { name: "Установить озвучку", exact: true }).isEnabled(), true);
+  await page.locator("#prepared-package").scrollIntoViewIfNeeded();
+  await screenshot("mobile-voice-prepared.png");
   await page.locator("#pack-url").fill("https://fixture.invalid/changed.pkg");
   assert.equal(await page.locator("#prepared-package").isVisible(), false);
   evidence.checks.push("Settings rendering makes no device call; voice preparation is separate from installation and edits invalidate it");
@@ -198,9 +203,12 @@ async function main() {
   page.on("pageerror", (error) => { pageErrors.push(error.message); log("Page error: " + error.message); });
   await page.goto(url);
   await page.getByRole("button", { name: /Открыть карту уборки/ }).waitFor();
+  assert.equal(await page.locator("#card-title").textContent(), "Колян");
   await screenshot("mobile-compact-card.png");
   await page.getByRole("button", { name: /Открыть карту уборки/ }).click();
   await page.getByRole("button", { name: "Добавить Кухня в план", exact: true }).waitFor();
+  assert.equal(await page.locator("#popup-title").textContent(), "Колян");
+  assert.equal(await page.locator("#floor").textContent(), "Этаж 1");
   assert.equal(await page.getByRole("button", { name: "Влажная", exact: true }).isEnabled(), false);
   await page.getByText("Для влажной уборки установите моющие насадки", { exact: false }).waitFor();
   await verifyLayout();
