@@ -31,6 +31,7 @@ const robot={entity_id:"vacuum.fixture",name:"Колян",map_id:"fixture-map-a"
 };
 robot.suction_levels=["quiet","standard","strong","turbo"];robot.suction_level="standard";
 robot.controls=[
+ {entity_id:"select.fixture_suction",kind:"select",name:"Сила всасывания",group:"cleaning",state:"standard",available:true,options:["quiet","standard","strong","turbo"]},
  {entity_id:"switch.fixture_carpet",kind:"switch",name:"Усиление на коврах",group:"carpet",state:"on",available:true},
  {entity_id:"switch.fixture_ai",kind:"switch",name:"Распознавание препятствий",group:"ai",state:"on",available:true},
  {entity_id:"number.fixture_volume",kind:"number",name:"Громкость пылесоса",group:"voice",state:"65",available:true,min:0,max:100,step:1,unit:"%"},
@@ -41,7 +42,7 @@ const states={"vacuum.fixture":{state:"docked",attributes:{battery_level:96,frie
  "sensor.vacuum_voice":{state:"ready",attributes:{robots:[robot],queue:[],queue_status:"idle"}}};
 for(const c of robot.controls)states[c.entity_id]={state:c.state,attributes:{}};
 robot.voice_pack={supported:true,service:"dreame_vacuum.vacuum_install_voice_pack",prepare_service:"vacuum_voice.prepare_voice_pack",max_size:33554432,current_packet_id:"EN",current_language:null};
-const hass={user:{is_admin:true},states,services:{vacuum_voice:{start_queue:{},cancel:{}}},fetchWithAuth:async()=>new Response(JSON.stringify(payload)),
+const hass={user:{is_admin:true},states,formatEntityState:(_state,value)=>({quiet:"Тихая",standard:"Обычная",strong:"Сильная",turbo:"Турбо"}[value]??value),services:{vacuum_voice:{start_queue:{},cancel:{}}},fetchWithAuth:async()=>new Response(JSON.stringify(payload)),
  callWS:async(msg)=>{window.fixtureCalls.push(msg);return{response:msg.service==="prepare_voice_pack"?{ok:true,status:"prepared",package:{url:msg.service_data.url,lang_id:msg.service_data.lang_id,filename:"fixture.pkg",size:1024,md5:"a".repeat(32),compatibility:"unverified"}}:{ok:true,message:"Fixture only"}}},
  callService:async(...args)=>{window.fixtureCalls.push(args)},
 };

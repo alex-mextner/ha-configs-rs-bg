@@ -208,7 +208,7 @@ export class VacuumControlSettings extends HTMLElement {
     } else if (control.kind === "select") {
       input = node("select");
       for (const value of control.options ?? []) {
-        const option = node("option", value); option.value = value; input.append(option);
+        const option = node("option", this._optionLabel(control, value)); option.value = value; input.append(option);
       }
       field = node("div", undefined, "field"); field.append(input);
       input.addEventListener("change", () => this._change(control, input.value));
@@ -226,6 +226,17 @@ export class VacuumControlSettings extends HTMLElement {
     row.append(description, field);
     this._rows.set(control.entity_id, { row, input, availability });
     return row;
+  }
+
+  _optionLabel(control, value) {
+    const state = this._hass?.states?.[control.entity_id];
+    if (!state || typeof this._hass?.formatEntityState !== "function") return value;
+    return this._hass.formatEntityState(state, value) || value;
+  }
+
+  _updateOptionLabels(input, control) {
+    if (control.kind !== "select") return;
+    for (const option of input.options) option.textContent = this._optionLabel(control, option.value);
   }
 
   _controlState(control) {
@@ -246,6 +257,7 @@ export class VacuumControlSettings extends HTMLElement {
     elements.input.disabled = !available || pending;
     elements.availability.textContent = pending ? "Применяется…" : !available ? "Сейчас недоступно" : "";
     elements.availability.hidden = available && !pending;
+    this._updateOptionLabels(elements.input, control);
     if (this.shadowRoot.activeElement === elements.input) return;
     this._displayControlValue(elements.input, control, state, available);
   }

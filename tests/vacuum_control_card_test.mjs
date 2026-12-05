@@ -518,6 +518,30 @@ test("edited voice inputs or another robot cannot install an earlier prepared pa
   }
 });
 
+test("native select display follows HA translations while service values remain unchanged", () => {
+  const panel = Object.create(Settings.prototype);
+  const control = { entity_id: "select.fixture_suction", kind: "select", options: ["quiet", "standard"] };
+  const state = { entity_id: control.entity_id, state: "standard", attributes: {} };
+  panel._hass = { states: { [control.entity_id]: state } };
+  assert.equal(panel._optionLabel(control, "standard"), "standard");
+  panel._hass.formatEntityState = (entity, option) => {
+    assert.equal(entity, state);
+    return { quiet: "Тихая", standard: "Обычная" }[option];
+  };
+  const input = element();
+  input.options = control.options.map((value) => ({ value, textContent: value }));
+  panel._rows = new Map([[control.entity_id, { input, availability: element() }]]);
+  panel._pending = new Set(); panel.shadowRoot = { activeElement: null };
+  panel._updateControl(control);
+  assert.deepEqual(input.options.map((option) => option.textContent), ["Тихая", "Обычная"]);
+  assert.equal(input.value, "standard");
+  assert.equal(controlCommand(control, input.value).data.option, "standard");
+  panel._hass.formatEntityState = (_entity, option) => "Updated " + option;
+  panel._updateControl(control);
+  assert.equal(input.options[1].textContent, "Updated standard");
+  assert.equal(input.value, "standard");
+});
+
 test("unknown button history remains usable while maintenance sensors stay read-only", () => {
   const panel = Object.create(Settings.prototype);
   const input = element(), availability = element();

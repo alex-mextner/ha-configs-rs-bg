@@ -169,6 +169,9 @@ async function verifySettings() {
   await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
   await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
   assert.equal(await page.getByRole("switch", { name: "Усиление на коврах", exact: true }).isChecked(), true);
+  const suction = page.getByRole("combobox", { name: "Сила всасывания", exact: true });
+  assert.equal(await suction.inputValue(), "standard");
+  assert.equal(await suction.locator("option:checked").textContent(), "Обычная");
   await screenshot("mobile-settings.png");
   assert.equal(await page.evaluate(() => window.fixtureRobot.mop_pad_installed), false);
   await page.locator("vacuum-control-settings summary").click();
