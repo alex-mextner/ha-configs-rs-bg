@@ -1,95 +1,97 @@
 # Vacuum controls
 
-The reusable `custom:vacuum-control-card` reads actual robots, room names and current maps from `sensor.vacuum_voice`. The **Уборка** dashboard hosts the same card. It can also be added to any existing Lovelace view:
+Each vacuum has one compact `custom:vacuum-control-card` on the existing dashboard. The card shows the robot, its state, battery and current floor. Opening it displays the map and local ordered cleaning plan in a modal; it does not navigate to a separate dashboard.
 
-```yaml
+Configure a fixed vacuum entity:
+
+~~~yaml
 type: custom:vacuum-control-card
-entity: sensor.vacuum_voice
-title: Уборка
-```
+entity: vacuum.kolian
+catalog_entity: sensor.vacuum_voice
+~~~
 
-Without a configured robot, the card displays a connection action. It does not create placeholder vacuum entities or room IDs.
+Add another card for another vacuum. There is no robot selector. A legacy sensor-based card may specify `robot_entity_id`; if no robot is specified, it binds only when the catalog contains exactly one robot and keeps that identity through later updates.
 
-## Cleaning plan
+## Map and ordered cleaning
 
-| Control | Dispatcher mode | Dreame option |
+Tap a room to append it directly to the plan. Drag a room from the map to a gap in the plan to insert it there. Drag a step by its handle to reorder it, or focus the handle and use the arrow keys. Removing or reordering a step changes only the local draft.
+
+**＋ Зона** creates a rectangle on the currently visible part of the map. Move the rectangle or resize it using its corner handles. Rooms stay selectable while zones are present. Each room and each rectangle is a separate serial queue job, including repeated rooms. The plan accepts up to ten jobs.
+
+Two-finger gestures always pan and continuously zoom the map. The first finger's pending tap or zone edit is cancelled when a second finger begins a gesture, so zooming cannot accidentally add a room or commit a partial zone. Mouse wheel zoom and dragging the background are also supported. **Показать всю карту** restores the initial view.
+
+The bottom controls stay visible while the map and plan scroll:
+
+| Launch button | Dispatcher mode | Dreame option |
 | --- | --- | --- |
-| Сухая уборка | `vacuum_only` | `sweeping` |
-| Влажная уборка | `vacuum_and_mop` | `sweeping_and_mopping` |
+| Сухая | `vacuum_only` | `sweeping` |
+| Влажная | `vacuum_and_mop` | `sweeping_and_mopping` |
 
-The selected mode applies to newly added steps. A plan may mix dry and wet steps. Room clicks are appended as separate jobs in click order; each drawn rectangle is a separate job. Arrows change the order, and the delete button removes a step. Up to ten steps are accepted.
+The chosen button applies its mode to the complete current draft. With an empty draft, it cleans the current map/floor. The suction selector applies a supported explicit suction level to every job; **Текущая** leaves the device's current level unchanged.
 
-**Проверить план** validates the entire sequence without starting the robot. **Запустить** submits the same complete sequence to `vacuum_voice.start_queue`, which validates it again before dispatch. The robot's saved room sequence cannot reorder separate jobs.
+There is no additional map-selection or plan-validation button. A launch first validates the entire sequence through `vacuum_voice.start_queue` with `dry_run: true`, then submits the identical sequence with `dry_run: false`. If the map, room bindings, available modes or draft change while validation is pending, the launch is rejected. A failed or uncertain dispatch preserves the draft and is never automatically retried.
 
-The map's **Добавить выбор с карты в план** button only adds the selection to the local draft. Its embedded service interface rejects physical HA service calls. The card preserves the map instance, current selection and draft nodes during unrelated HA state updates.
+The backend remains authoritative. It validates every task again, preserves serial execution and advances only after a matching successful cleaning-history record. Returning to the dock or receiving a generic completion event is insufficient. Changed map geometry, missing proof or a conflicting external command halts progression. The voice API retains its support for mixed-mode plans.
 
-**Отменить оставшиеся шаги** releases the queue and removes pending steps. The current physical cleaning continues. Native vacuum pause/stop controls remain available from the vacuum entity.
+**Отменить оставшиеся шаги** cancels pending queue work while the current physical cleaning continues. It is shown only on a card whose vacuum belongs to the active queue.
 
-The dispatcher advances only after a matching successful cleaning-history record. Returning to the dock, a generic completion event or an old success record is insufficient. Loss of proof, changed map geometry or a conflicting external command halts progression.
+## Exact room geometry and Home Assistant names
 
-## Map and room data
+The popup renders its own SVG map from Dreame's authenticated saved-map data. It does not embed upstream map-card controls or place room rectangles over a camera image. This avoids baked-in duplicate labels, lock controls and room/zone mode switches.
 
-Use a Xiaomi Home cloud account for the Mijia X10+; token-only setup does not provide the map and room metadata required here. Select the actual Xiaomi Home account region. On an Odroid N2 with 4 GB RAM, enable Dreame's **Low resolution** map option.
+The geometry loader verifies the saved-map identity and authoritative segment-mask fingerprint. Room paths and hit testing use the same exact segment cells, including concave boundaries and holes. Bounding boxes are never substituted for room polygons. User-created cleaning zones remain rectangular.
 
-The integration exposes the current map camera, its `rooms` metadata and calibration points. The dispatcher catalog links these to the real vacuum entity. The card draws only rooms with matching metadata and uses the catalog's map fingerprint as `expected_map_id`. A remap or room merge makes an old draft invalid.
+Room names and area/floor bindings come from the catalog's Home Assistant registry mapping. Label anchors are inside their actual segments. The card avoids overlapping names and reveals smaller labels as the map is enlarged. The map is fetched only when its identity changes or the user explicitly retries a failed read.
 
-Named zones come from the router configuration and belong to a specific source map. Multiple rectangles in a named zone become separate ordered steps. Aliases, floors and zones are configured in the router; see its service and configuration documentation.
+Current map/floor information is visible above the map. Where multiple saved maps exist, unavailable map choices explain that the active map must be selected in the vacuum's app. Merely opening the popup or viewing the list never changes the robot's physical map selection. Explicit native map settings, when exposed, live in the separate settings dialog.
 
-For initial account setup, use the supported Dreame config flow with `configuration_type: mi`. The Xiaomi login step accepts `username`, `password`, `country` and `prefer_cloud`. A CAPTCHA is presented by the integration's `captcha` step; submit its `code` only after the account owner supplies it. Credentials are not part of Lovelace configuration.
+Zones use the geometry's calibration to convert between displayed coordinates and native vacuum coordinates. Any draft from an older map becomes stale and cannot be launched.
 
-## Pinned sources
+## Device settings
 
-| Component | Release | Commit | License |
-| --- | --- | --- | --- |
-| [Tasshack/dreame-vacuum](https://github.com/Tasshack/dreame-vacuum/tree/fec086caf064f2681e8bcc7be20a0d0ef54f444d) | v2.0.3 | `fec086caf064f2681e8bcc7be20a0d0ef54f444d` | MIT |
-| [PiotrMachowski/lovelace-xiaomi-vacuum-map-card](https://github.com/PiotrMachowski/lovelace-xiaomi-vacuum-map-card/tree/58242a97918fed2fa0dc47b0ddb692a14e162cbd) | v2.4.1 | `58242a97918fed2fa0dc47b0ddb692a14e162cbd` | MIT |
+The gear button opens a separate settings dialog, keeping the main cleaning popup focused on the map and plan. Controls are grouped into cleaning, power, carpets, navigation/AI, dock, maintenance, voice, maps and general settings.
 
-Both source trees are Git submodules, retaining their upstream license notices. The backend is covered by `integration-sources.json` and the patched HACS Git updater. Updates must reconcile the HACS version and recorded source pin through the normal managed installer.
+Only capabilities bound to this vacuum's actual Home Assistant device are shown. Switches, selects, numbers and time settings use their native HA services after an explicit user action. Maintenance sensors are read-only; resetting a consumable counter requires the displayed confirmation. Unavailable controls remain visibly disabled. Opening the dialog, reading state or rendering screenshots does not call a device service.
 
-The free Piotr card is used for map selection. No paid Dreame Vacuum Card license is needed. Its release bundle is audited in `frontend-sources.json`:
+When the robot reports that mop pads are absent, the Wet button remains visible and disabled beside an illustration of the robot and two pads:
 
-- Asset: `xiaomi-vacuum-map-card.js`, 437657 bytes.
-- SHA-256: `6eb544c670480607c75d82321bb5d1932c781098c1f34391084ecefcac23d445`.
-- Runtime URL: `/local/community/lovelace-xiaomi-vacuum-map-card/xiaomi-vacuum-map-card.js`.
-- Source and MIT notice stay at the recorded submodule pin. The installer also places a license notice beside the bundle.
+> Для влажной уборки установите моющие насадки
 
-The wrapper hides the pinned v2.4.1 map's icon-only start control and provides a labelled add-to-plan button using the upstream documented `ll-custom` action interface. Check this selector and the action interface when upgrading the map card.
+Unknown pad state is not presented as confirmed absence. Other mode restrictions use a brief availability message.
 
-## Deploying a checkout
+### Voice packs
 
-Commit source pins before running the managed installers. Initialize only the relevant submodules:
+Voice controls reflect native capabilities. A volume control does not imply that the integration offers a language preset selector. When the robot does not report its installed language, the UI says so instead of inventing a current value.
 
-```sh
-git submodule update --init --checkout --depth 1 -- \
-  submodules/dreame-vacuum \
-  submodules/lovelace-xiaomi-vacuum-map-card
-```
+The advanced **Своя озвучка** section accepts a package URL and the language/package identifier supplied by its source. **Подготовить пакет** calls `vacuum_voice.prepare_voice_pack`, which obtains the actual file size and MD5 checksum automatically and returns them without installing anything. The frontend checks that the returned URL and identifier still match the requested package, displays the file metadata, and invalidates the preparation if the inputs or robot change.
 
-In the HA container, deploy or verify the recorded backend source:
+The separate **Установить озвучку** button calls the verified native `dreame_vacuum.vacuum_install_voice_pack` service with `entity_id`, `url`, `lang_id`, `md5` and `size`. Preparation does not establish model compatibility; the package source must confirm that it fits this model. No package is installed during rendering or frontend QA. Native account permissions, backend preparation restrictions and device validation remain in force.
 
-```sh
-docker exec homeassistant-homeassistant-1 python3 \
-  /config/scripts/ha_setup_integrations.py \
-  --target dreame_vacuum --ha-version 2026.9.3
-```
+## Source and deployment
 
-Install the audited frontend release asset without building Node dependencies:
+The pinned Dreame integration remains managed through `integration-sources.json` and its Git submodule. Preserve its source revision, license and HACS reconciliation workflow. The optional upstream Xiaomi map-card bundle can remain available to other dashboards; this compact card no longer depends on it.
 
-```sh
-python3 scripts/ha_setup_vacuum_frontend.py
-```
+Deploy these modules together:
 
-The frontend installer verifies the committed source pin, checkout cleanliness, release size and checksum. It refuses to replace an existing unknown artifact. Progress goes to stderr and a private `/tmp/ha-vacuum-frontend-*.log`; stdout is a JSON result.
+- `www/vacuum-control/vacuum-control-card.js`
+- `www/vacuum-control/vacuum-control-model.js`
+- `www/vacuum-control/vacuum-map-geometry.js`
+- `www/vacuum-control/vacuum-control-settings.js`
 
-The Lovelace resource list contains both the upstream map bundle and `/local/vacuum-control/vacuum-control-card.js`. Preserve other resources and dashboards when applying these additions. The card imports `vacuum-control-model.js` from the same directory, so deploy both files together.
+Register only the card entry point as a Lovelace JavaScript module. Its imports carry the same release version to prevent a stale model, geometry or settings module from mixing with a new card. Preserve unrelated dashboard resources and configuration.
 
-Validate the changed YAML and resources before using `scripts/ha_safe_reload.sh`. Use supported HA APIs for configuration entries and Lovelace state; do not edit `.storage`. Keep source pins and the HACS installed version in agreement.
+Use supported Home Assistant APIs for registry bindings and stored Lovelace dashboards. Do not edit `.storage`. Validate changed YAML and resources before any necessary reload through the repository's supported deployment workflow. Static frontend updates do not themselves require a Home Assistant restart.
 
-The focused contract check is `node --test tests/vacuum_control_card_test.mjs`. Wider integration and regression checks run through the repository's established CI.
+## Verification
 
-## Upstream contracts
+The focused check is:
 
-- [Supported devices](https://dv.tasshack.com/guide/more/supported-devices): Mijia X10+ is `dreame.vacuum.p2114a`; `dreame.vacuum.r2228o` is L10s Ultra. Confirm the actual discovered model before configuring device-specific assumptions.
-- [Dreame services](https://dv.tasshack.com/guide/services/vacuum-services): mode selection is separate from room/zone service calls.
-- [Dreame map entities](https://dv.tasshack.com/guide/entities/map-entities) and [room entities](https://dv.tasshack.com/guide/entities/room-entities).
-- [Piotr map-card options and action handling](https://github.com/PiotrMachowski/lovelace-xiaomi-vacuum-map-card/blob/58242a97918fed2fa0dc47b0ddb692a14e162cbd/README.md).
+~~~sh
+node --test tests/vacuum_control_card_test.mjs
+~~~
+
+It covers ordered room/zone targets, empty-plan whole-floor launches, suction/mode validation, stale-map rejection, automatic preflight races, duplicate launch suppression, pointer taps and map-to-list insertion, touch handle reordering, continuous pinch and two-finger pan, zone-edit cancellation, pad-state messaging and settings service construction.
+
+Browser verification uses an isolated synthetic map fixture for layout and local interactions, then the actual Home Assistant UI for deployment acceptance. Keep private house maps out of public evidence. Physical vacuum commands, voice-pack installation and audible speaker tests are separate from frontend QA and must not be issued silently.
+
+Wider integration, regression and review checks run through the repository's established CI.

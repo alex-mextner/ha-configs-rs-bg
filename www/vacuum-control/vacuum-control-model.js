@@ -1,9 +1,12 @@
-/** Selection and dispatcher contract shared by the card and its small CI check. */
+/** Pure draft, launch and gesture contracts. No Home Assistant calls live here. */
 export const MODES = Object.freeze({
   vacuum_only: "Сухая уборка",
   vacuum_and_mop: "Влажная уборка",
 });
 export const MAX_TASKS = 10;
+export const SUCTION_LABELS = Object.freeze({
+  quiet: "Тихая", standard: "Обычная", strong: "Сильная", turbo: "Турбо",
+});
 
 export function modeAvailable(robot, mode) {
   return Object.hasOwn(MODES, mode) && Array.isArray(robot?.modes) && robot.modes.includes(mode);
@@ -20,27 +23,41 @@ export function normalizeZone(value) {
     throw new Error("Зона должна содержать четыре координаты.");
   }
   const [x0, y0, x1, y1] = value.map(Math.round);
-  if (x0 === x1 || y0 === y1) throw new Error("Выберите зону с ненулевой площадью.");
+  if (x0 === x1 || y0 === y1) throw new Error("Увеличьте зону уборки.");
   return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
 }
 
-export function baseTask(robot, mode, targetType) {
-  if (!/^vacuum\.[a-z0-9_]+$/.test(robot?.entity_id ?? "") || !MODES[mode]) {
-    throw new Error("Выберите подключённый пылесос и режим уборки.");
+/** A draft has targets only; Dry/Wet chooses the mode for the complete plan. */
+export function draftTarget(robot, targetType, value) {
+  if (!/^vacuum\.[a-z0-9_]+$/.test(robot?.entity_id ?? "")) {
+    throw new Error("Пылесос пока не подключён.");
   }
+  if (!["all", "segments", "zone"].includes(targetType)) {
+    throw new Error("Этот тип уборки не поддерживается.");
+  }
+  const task = { robot_entity_id: robot.entity_id, target_type: targetType };
+  const identity = mapIdentity(robot);
+  if (!identity) throw new Error("Дождитесь загрузки текущей карты.");
+  task.expected_map_id = identity;
+  if (targetType === "segments") {
+    const id = Number(value);
+    if (!Number.isInteger(id) || id <= 0 ||
+        !(robot.rooms ?? []).some((room) => Number(room.id) === id)) {
+      throw new Error("Выбранная комната отсутствует на текущей карте.");
+    }
+    task.segments = [id];
+  }
+  if (targetType === "zone") task.zone = [normalizeZone(value)];
+  return task;
+}
+
+export function baseTask(robot, mode, targetType) {
   if (!modeAvailable(robot, mode)) {
     throw new Error("Этот режим сейчас недоступен. Проверьте насадки и состояние пылесоса.");
   }
-  const task = {
-    robot_entity_id: robot.entity_id,
-    cleaning_mode: mode,
-    target_type: targetType,
-  };
-  const identity = mapIdentity(robot);
-  if (identity) task.expected_map_id = identity;
-  if (targetType !== "all" && !identity) {
-    throw new Error("Дождитесь загрузки текущей карты.");
-  }
+  const task = draftTarget(robot, "all");
+  task.target_type = targetType;
+  task.cleaning_mode = mode;
   return task;
 }
 
@@ -48,93 +65,140 @@ export function tasksFromSelection(robot, mode, targetType, selection) {
   if (!Array.isArray(selection) || !selection.length || selection.length > MAX_TASKS) {
     throw new Error("Выберите от 1 до 10 комнат или зон.");
   }
-  if (!["segments", "zone"].includes(targetType)) {
-    throw new Error("Этот тип выбора не поддерживается.");
+  if (!["segments", "zone"].includes(targetType)) throw new Error("Этот тип выбора не поддерживается.");
+  if (!modeAvailable(robot, mode)) throw new Error("Этот режим сейчас недоступен.");
+  return selection.map((value) => ({ ...draftTarget(robot, targetType, value), cleaning_mode: mode }));
+}
+
+export function targetIsFresh(task, robot) {
+  if (!robot || task?.robot_entity_id !== robot.entity_id ||
+      !task.expected_map_id || task.expected_map_id !== mapIdentity(robot)) return false;
+  if (task.target_type === "all") return true;
+  if (task.target_type === "segments") {
+    const ids = new Set((robot.rooms ?? []).map((room) => Number(room.id)));
+    return Array.isArray(task.segments) && task.segments.length === 1 &&
+      Number.isInteger(task.segments[0]) && ids.has(task.segments[0]);
   }
-  const base = baseTask(robot, mode, targetType);
-  const rooms = new Set((robot.rooms ?? []).map((room) => Number(room.id)));
-  return selection.map((value) => {
-    if (targetType === "zone") return { ...base, zone: [normalizeZone(value)] };
-    const id = Number(value);
-    if (!Number.isInteger(id) || id <= 0 || !rooms.has(id)) {
-      throw new Error("Выбранная комната отсутствует на текущей карте.");
-    }
-    return { ...base, segments: [id] };
-  });
+  if (task.target_type === "zone") {
+    try {
+      return Array.isArray(task.zone) && task.zone.length === 1 &&
+        normalizeZone(task.zone[0]).every((value, index) => value === task.zone[0][index]);
+    } catch { return false; }
+  }
+  return false;
 }
 
 export function taskIsFresh(task, robots) {
-  const robot = robots.find((item) => item.entity_id === task.robot_entity_id);
-  if (!robot || !modeAvailable(robot, task.cleaning_mode)) return false;
-  if (task.expected_map_id && task.expected_map_id !== mapIdentity(robot)) return false;
-  if (task.target_type !== "all" && !task.expected_map_id) return false;
-  if (task.target_type === "segments") {
-    const ids = new Set((robot.rooms ?? []).map((room) => Number(room.id)));
-    return task.segments.every((id) => ids.has(id));
+  const robot = robots.find((item) => item.entity_id === task?.robot_entity_id);
+  return targetIsFresh(task, robot) && modeAvailable(robot, task.cleaning_mode) &&
+    (!task.suction_level || (robot.suction_levels ?? []).includes(task.suction_level));
+}
+
+/** Empty means the complete current map; every other entry stays a separate job. */
+export function launchTasks(robot, mode, draft, suctionLevel = "") {
+  if (!modeAvailable(robot, mode)) throw new Error("Этот режим сейчас недоступен.");
+  if (!Array.isArray(draft) || draft.length > MAX_TASKS) {
+    throw new Error("В одном плане может быть не больше 10 шагов.");
   }
-  return true;
-}
-
-function outlineFor(room) {
-  if (Array.isArray(room.outline) && room.outline.length >= 3 &&
-      room.outline.length <= 1000 &&
-      room.outline.every((point) => Array.isArray(point) && point.length === 2 &&
-        point.every(Number.isFinite))) return room.outline;
-  const bounds = [room.x0, room.y0, room.x1, room.y1];
-  if (!bounds.every(Number.isFinite)) return null;
-  const [x0, y0, x1, y1] = normalizeZone(bounds);
-  return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-}
-
-export function roomSelections(robot, cameraAttributes) {
-  const metadata = cameraAttributes?.rooms ?? {};
-  return (robot.rooms ?? []).flatMap((room) => {
-    const geometry = metadata[String(room.id)];
-    if (!geometry) return [];
-    let outline;
-    try { outline = outlineFor(geometry); } catch { return []; }
-    if (!outline) return [];
-    const x = outline.reduce((sum, point) => sum + point[0], 0) / outline.length;
-    const y = outline.reduce((sum, point) => sum + point[1], 0) / outline.length;
-    return [{
-      id: Number(room.id),
-      outline,
-      label: { text: room.name, x, y, offset_y: 0 },
-    }];
+  if (suctionLevel && !(robot.suction_levels ?? []).includes(suctionLevel)) {
+    throw new Error("Выбранная мощность больше недоступна.");
+  }
+  const targets = draft.length ? draft.map((item) => item.task) : [draftTarget(robot, "all")];
+  if (!targets.every((task) => targetIsFresh(task, robot))) {
+    throw new Error("Карта изменилась. Удалите устаревшие шаги и выберите комнаты заново.");
+  }
+  return targets.map((target) => {
+    const task = { ...structuredClone(target), cleaning_mode: mode };
+    if (suctionLevel) task.suction_level = suctionLevel;
+    return task;
   });
 }
 
-/** The embedded map can collect selections; it cannot start any HA service. */
-export function selectionOnlyHass(hass, collect) {
-  return new Proxy(hass, {
-    get(target, key) {
-      if (key === "callService") {
-        return async (domain, service, data, serviceTarget) => {
-          if (domain !== "vacuum_voice" || service !== "clean" ||
-              data?.dry_run !== true || serviceTarget) {
-            throw new Error("Карта может только добавить выбор в план.");
-          }
-          await collect(data);
-        };
-      }
-      if (key === "callWS") {
-        return (message) => {
-          if (message?.type === "call_service") {
-            return Promise.reject(new Error("Запускайте уборку из списка шагов."));
-          }
-          return target.callWS(message);
-        };
-      }
-      if (key === "callApi") {
-        return (method, ...args) => {
-          if (String(method).toUpperCase() !== "GET") {
-            return Promise.reject(new Error("Карта доступна только для выбора."));
-          }
-          return target.callApi(method, ...args);
-        };
-      }
-      const value = Reflect.get(target, key);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
+export function insertDraft(draft, entry, position = draft.length) {
+  if (draft.length >= MAX_TASKS) throw new Error("В одном плане может быть не больше 10 шагов.");
+  const result = [...draft];
+  result.splice(Math.max(0, Math.min(result.length, position)), 0, entry);
+  return result;
+}
+
+/** position is a gap in the original list (0..length), including the last gap. */
+export function moveDraft(draft, from, position) {
+  if (!Number.isInteger(from) || from < 0 || from >= draft.length) return [...draft];
+  const result = [...draft];
+  const [entry] = result.splice(from, 1);
+  const gap = Math.max(0, Math.min(draft.length, position));
+  result.splice(gap > from ? gap - 1 : gap, 0, entry);
+  return result;
+}
+
+export function insertionIndex(rows, clientY) {
+  const index = rows.findIndex((row) => clientY < row.top + row.height / 2);
+  return index < 0 ? rows.length : index;
+}
+
+export function fitMapRect(rect, width, height) {
+  const scale = Math.min(rect.width / width, rect.height / height);
+  return {
+    left: rect.left + (rect.width - width * scale) / 2,
+    top: rect.top + (rect.height - height * scale) / 2,
+    width: width * scale, height: height * scale,
+  };
+}
+
+export function mapPoint(client, rect, geometry, view) {
+  const fitted = fitMapRect(rect, geometry.width, geometry.height);
+  return [
+    view.x + (client.x - fitted.left) / fitted.width * geometry.width / view.scale,
+    view.y + (client.y - fitted.top) / fitted.height * geometry.height / view.scale,
+  ];
+}
+
+export function clampView(view, geometry) {
+  const scale = Math.max(1, Math.min(8, view.scale));
+  const width = geometry.width / scale;
+  const height = geometry.height / scale;
+  return {
+    scale,
+    x: Math.max(-width * .12, Math.min(geometry.width - width * .88, view.x)),
+    y: Math.max(-height * .12, Math.min(geometry.height - height * .88, view.y)),
+  };
+}
+
+export function startPinch(points, rect, geometry, view) {
+  const [a, b] = points;
+  const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return {
+    distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    anchor: mapPoint(center, rect, geometry, view),
+    scale: view.scale,
+  };
+}
+
+export function updatePinch(start, points, rect, geometry) {
+  const [a, b] = points;
+  const distance = Math.hypot(a.x - b.x, a.y - b.y);
+  const scale = Math.max(1, Math.min(8, start.scale * distance / start.distance));
+  const fitted = fitMapRect(rect, geometry.width, geometry.height);
+  const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return clampView({
+    scale,
+    x: start.anchor[0] - (center.x - fitted.left) / fitted.width * geometry.width / scale,
+    y: start.anchor[1] - (center.y - fitted.top) / fitted.height * geometry.height / scale,
+  }, geometry);
+}
+
+export function zoneToMap(zone, calibration) {
+  const [x0, y0, x1, y1] = normalizeZone(zone);
+  const points = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    .map((point) => calibration.vacuumToMap(point));
+  return [Math.min(...points.map((p) => p[0])), Math.min(...points.map((p) => p[1])),
+    Math.max(...points.map((p) => p[0])), Math.max(...points.map((p) => p[1]))];
+}
+
+export function zoneToVacuum(zone, calibration) {
+  const [x0, y0, x1, y1] = zone;
+  const points = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    .map((point) => calibration.mapToVacuum(point));
+  return normalizeZone([Math.min(...points.map((p) => p[0])), Math.min(...points.map((p) => p[1])),
+    Math.max(...points.map((p) => p[0])), Math.max(...points.map((p) => p[1]))]);
 }

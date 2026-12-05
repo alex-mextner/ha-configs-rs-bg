@@ -93,3 +93,4 @@ backups/integration-updates/
 www/vacuum-control/*
 !www/vacuum-control/vacuum-control-card.js
 !www/vacuum-control/vacuum-control-model.js
+!www/vacuum-control/vacuum-control-settings.js
