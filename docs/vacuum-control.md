@@ -80,7 +80,29 @@ Deploy these modules together:
 
 Register only the card entry point as a Lovelace JavaScript module. Its imports carry the same release version to prevent a stale model, geometry or settings module from mixing with a new card. Preserve unrelated dashboard resources and configuration.
 
-Use supported Home Assistant APIs for registry bindings and stored Lovelace dashboards. Do not edit `.storage`. Validate changed YAML and resources before any necessary reload through the repository's supported deployment workflow. Updating these static frontend modules does not require a Home Assistant restart.
+Use supported Home Assistant APIs for registry bindings and stored Lovelace dashboards. Do not edit `.storage`. Use the repository's supported deployment workflow to validate changed YAML and resources; these static frontend modules can be updated without restarting Home Assistant.
+
+### Existing integration setup and pinned sources
+
+The Mijia X10+ still uses the supported Xiaomi Home cloud account setup for map metadata. Token-only setup does not provide the required map and rooms. Use the account's actual region; on an Odroid N2 with 4 GB RAM, retain Dreame's **Low resolution** option.
+
+For account setup, use Dreame's config flow with `configuration_type: mi` and its native login/CAPTCHA steps. Credentials belong to the integration's protected configuration flow, never to Lovelace YAML.
+
+| Component | Recorded release | Recorded source commit |
+| --- | --- | --- |
+| [Tasshack/dreame-vacuum](https://github.com/Tasshack/dreame-vacuum/tree/fec086caf064f2681e8bcc7be20a0d0ef54f444d) | v2.0.3 | `fec086caf064f2681e8bcc7be20a0d0ef54f444d` |
+| Optional [Xiaomi map card](https://github.com/PiotrMachowski/lovelace-xiaomi-vacuum-map-card/tree/58242a97918fed2fa0dc47b0ddb692a14e162cbd) | v2.4.1 | `58242a97918fed2fa0dc47b0ddb692a14e162cbd` |
+
+Both source trees retain their upstream MIT notices. Initialize the required backend submodule, then use the managed integration installer for the running HA version:
+
+~~~sh
+git submodule update --init --checkout --depth 1 -- submodules/dreame-vacuum
+docker exec homeassistant-homeassistant-1 python3 \
+  /config/scripts/ha_setup_integrations.py \
+  --target dreame_vacuum --ha-version 2026.9.3
+~~~
+
+If another dashboard still uses the optional upstream map card, `scripts/ha_setup_vacuum_frontend.py` remains its audited release installer. It verifies the recorded source revision and asset checksum and refuses unknown replacement artifacts. The compact vacuum popup does not need that bundle.
 
 ## Verification
 

@@ -166,7 +166,7 @@ async function loadClasses() {
     }
   }
 }
-const { VacuumControlCard: Card, VacuumControlSettings: Settings, controlCommand, voicePackRequest } = await loadClasses();
+const { VacuumControlCard: Card, VacuumControlSettings: Settings, controlCommand, voicePackRequest, voicePackStatus } = await loadClasses();
 
 function element() {
   return {
@@ -495,4 +495,11 @@ test("unknown button history remains usable while maintenance sensors stay read-
     domain: "time", service: "set_value", data: { entity_id: "time.fixture_dnd", time: "22:30" },
   });
   assert.throws(() => controlCommand({ entity_id: "number.fixture_volume", kind: "number", min: 0, max: 100 }, ""));
+});
+
+
+test("voice status distinguishes a reported language from an opaque installed packet id", () => {
+  assert.equal(voicePackStatus({ current_language: "Русский" }), "Текущий язык: Русский");
+  assert.equal(voicePackStatus({ current_packet_id: "EN", current_language: null }), "Установлен пакет EN");
+  assert.equal(voicePackStatus({}), "Текущий язык не передан пылесосом.");
 });

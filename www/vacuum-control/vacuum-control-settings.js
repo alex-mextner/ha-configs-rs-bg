@@ -50,6 +50,12 @@ export function controlCommand(control, value) {
   return { domain, service: command.service, data: { entity_id: id, ...command.data } };
 }
 
+export function voicePackStatus(capability) {
+  if (capability?.current_language) return "Текущий язык: " + capability.current_language;
+  if (capability?.current_packet_id) return "Установлен пакет " + capability.current_packet_id;
+  return "Текущий язык не передан пылесосом.";
+}
+
 function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined) element.textContent = text;
@@ -171,8 +177,7 @@ export class VacuumControlSettings extends HTMLElement {
   _renderVoice(hasControls) {
     const voice = this._robot?.voice_pack;
     this._els["voice-pack"].hidden = !voice?.supported || voice.prepare_service !== "vacuum_voice.prepare_voice_pack";
-    this._els["voice-current"].textContent = voice?.current_language
-      ? "Текущий язык: " + voice.current_language : "Текущий язык не передан пылесосом.";
+    this._els["voice-current"].textContent = voicePackStatus(voice);
     this._els.empty.hidden = hasControls || Boolean(voice?.supported);
     if (this._preparedVoice?.robot_entity_id !== this._robot?.entity_id) this._invalidateVoice();
     const canPrepare = Boolean(voice?.supported) && this._hass?.user?.is_admin !== false;
