@@ -17,7 +17,7 @@ const robot = {
   suction_level: "standard", floor_id: "first", floor: "Первый этаж",
 };
 const mapData = {
-  saved_map_id: 1, size: [0, 0, 0, 0, 8, 6, 50, 0],
+  saved_map_id: 1, size: [-25, -25, 0, 0, 8, 6, 50, 0],
   data: {
     1: [0, 0, 4, 0, 1, 4, 0, 2, 2, 0, 3, 2, 0, 4, 2, 0, 5, 2],
     2: [4, 0, 4, 4, 1, 4, 2, 2, 6, 2, 3, 6, 2, 4, 6, 2, 5, 6],
@@ -31,7 +31,8 @@ for (const [id, runs] of Object.entries(mapData.data)) {
     for (let dx = 0; dx < count; dx += 1) mask[(x + dx) * 6 + y] = Number(id);
   }
 }
-robot.map_mask = { width: 8, height: 6, grid_size: 50, sha256: geometryModule.maskSha256(mask) };
+robot.map_mask = { width: 8, height: 6, grid_size: 50, left: -25, top: -25,
+  original_left: 0, original_top: 0, rotation: 0, sha256: geometryModule.maskSha256(mask) };
 const geometry = geometryModule.geometryFromMapData(mapData, robot);
 
 function entry(id, current = robot) {

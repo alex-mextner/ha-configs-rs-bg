@@ -20,11 +20,11 @@ for(let x=3;x<67;x++)for(let y=3;y<49;y++){
  mask[x*height+y]=id;
  (data[id]??=[]).push(x,y,1);
 }
-const payload={saved_map_id:1,size:[0,0,0,0,width,height,50,0],data,segments:[[1,500,500],[2,600,1800],[3,1500,700],[4,2600,1500]]};
+const payload={saved_map_id:1,size:[-25,-25,0,0,width,height,50,0],data,segments:[[1,500,500],[2,600,1800],[3,1500,700],[4,2600,1500]]};
 const pads=new URLSearchParams(location.search).get("pads")==="1";
 const robot={entity_id:"vacuum.fixture",name:"Пылесос",map_id:"fixture-map-a",source_map_id:"1",
  map_data_url:"/api/camera_map_data_proxy/camera.fixture?saved=true&index=1",
- map_mask:{width,height,grid_size:50,sha256:maskSha256(mask)},floor:"Первый этаж",floor_id:"first",
+ map_mask:{width,height,grid_size:50,left:-25,top:-25,original_left:0,original_top:0,rotation:0,sha256:maskSha256(mask)},floor:"Первый этаж",floor_id:"first",
  rooms:[{id:1,name:"Кухня"},{id:2,name:"Спальня"},{id:3,name:"Коридор"},{id:4,name:"Гостиная"}],
  modes:pads?["vacuum_only","vacuum_and_mop"]:["vacuum_only"],mop_pad_installed:pads,
  wet_unavailable_reason:pads?null:"mop_pads_missing",suction_levels:[],
