@@ -26,6 +26,14 @@ class FirstFrameServer(PlaybackServer):
 
     def collect(self, url: str) -> None:
         """Require a decoded frame without EOF, an artificial read timeout or a file."""
+        # Match the acceptance target's Kodi Debian 2:21.2+dfsg-4 H264/TS path:
+        # video/mp2t selects MPEGTS and stream analysis uses 500,000 microseconds.
+        # Kodi leaves PMT scanning at the library default (-1). The ffmpeg CLI
+        # otherwise forces scan_all_pmts=1 and waits for 5s of media, which a
+        # short mirror held open cannot supply. Preserve the real 8s deadline.
+        # https://sources.debian.org/src/kodi/2%3A21.2%2Bdfsg-4/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp/
+        # https://ffmpeg.org/doxygen/7.1/ffmpeg__demux_8c_source.html
+        # https://ffmpeg.org/doxygen/7.1/mpegts_8c_source.html
         self.decoder_errors = b""
         try:
             with subprocess.Popen(  # noqa: S603 - exact loopback URL from authenticated fixture
@@ -36,6 +44,12 @@ class FirstFrameServer(PlaybackServer):
                     "debug",
                     "-threads",
                     "2",
+                    "-f",
+                    "mpegts",
+                    "-scan_all_pmts",
+                    "-1",
+                    "-analyzeduration",
+                    "500000",
                     "-i",
                     url,
                     "-map",
