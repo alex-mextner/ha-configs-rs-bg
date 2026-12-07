@@ -39,6 +39,8 @@ from ha_host_airplay_intent import airplay_open_parameters  # noqa: E402
 SCREEN = (640, 360)
 FRAME_BYTES = SCREEN[0] * SCREEN[1] * 3
 COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
+AIRPLAY_INPUTSTREAM = "inputstream.ha-airplay"
+AIRPLAY_INPUTSTREAM_VERSION = "21.3.7.1"
 
 
 def free_port() -> int:
@@ -314,6 +316,7 @@ class KodiNativeTests(unittest.TestCase):
         self.last_observation: dict[str, object] = {}
         self.baseline_record: dict[str, object] = {}
         self.audio_evidence: dict[str, object] = {}
+        self.inputstream_evidence: dict[str, object] = {}
         self.failure_transport: dict[str, object] = {}
         self.stage = "setup"
         self.private_values: list[str] = []
@@ -338,6 +341,7 @@ class KodiNativeTests(unittest.TestCase):
         self.addCleanup(self.stop_processes)
         self.addCleanup(self.persist_diagnostics)
         self.configure_profile()
+        self.install_inputstream()
         self.display = next(
             (
                 f":{number}"
@@ -407,7 +411,152 @@ class KodiNativeTests(unittest.TestCase):
             "kodi-process.log",
         )
         self.wait_kodi()
+        self.enable_inputstream()
         self.wait_gui()
+
+    def install_inputstream(self) -> None:
+        """Copy only the exact built private addon into the fresh CI profile."""
+        self.stage = "inputstream-install"
+        source = Path(os.environ["UXPLAY_OUTPUT"]) / "kodi-addon" / AIRPLAY_INPUTSTREAM
+        self.assertTrue(source.is_dir() and not source.is_symlink())
+        for path in source.rglob("*"):
+            self.assertFalse(
+                path.is_symlink(), f"Unexpected addon symlink: {path.name}"
+            )
+            self.assertTrue(path.is_dir() or path.is_file())
+        manifest_bytes = (source / "addon.xml").read_bytes()
+        manifest = ET.fromstring(manifest_bytes)  # noqa: S314 - own pinned CI build manifest.
+        self.assertEqual(manifest.get("id"), AIRPLAY_INPUTSTREAM)
+        self.assertEqual(manifest.get("version"), AIRPLAY_INPUTSTREAM_VERSION)
+        extensions = manifest.findall("extension[@point='kodi.inputstream']")
+        self.assertEqual(len(extensions), 1)
+        library_name = extensions[0].get("library_linux", "")
+        self.assertTrue(library_name and Path(library_name).name == library_name)
+        self.assertTrue((source / library_name).is_file())
+        library_sha256 = hashlib.sha256(
+            (source / library_name).read_bytes()
+        ).hexdigest()
+        addons = self.profile / "addons"
+        addons.mkdir(mode=0o700)
+        self.addon_folder = addons / AIRPLAY_INPUTSTREAM
+        shutil.copytree(source, self.addon_folder)
+        for path in (addons, self.addon_folder, *self.addon_folder.rglob("*")):
+            os.chown(path, self.account.pw_uid, self.account.pw_gid)
+        self.addon_library = self.addon_folder / library_name
+        self.assertEqual(
+            hashlib.sha256(self.addon_library.read_bytes()).hexdigest(), library_sha256
+        )
+        self.assertEqual((self.addon_folder / "addon.xml").read_bytes(), manifest_bytes)
+        self.inputstream_evidence = {
+            "id": AIRPLAY_INPUTSTREAM,
+            "version": AIRPLAY_INPUTSTREAM_VERSION,
+            "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            "library_sha256": library_sha256,
+            "library_filename": library_name,
+            "copied_from_build": True,
+            "enabled": False,
+        }
+
+    def enable_inputstream(self) -> None:
+        """Use Kodi's supported API, never edit its addon database or global FPS."""
+        self.stage = "inputstream-enable"
+        # Kodi 21.2 JSON-RPC Addons.SetAddonEnabled/GetAddonDetails are the normal
+        # addon-management API; only this isolated profile is changed.
+        # https://github.com/xbmc/xbmc/blob/21.2-Omega/xbmc/interfaces/json-rpc/schema/methods.json
+        params = {
+            "addonid": AIRPLAY_INPUTSTREAM,
+            "properties": ["enabled", "version", "path", "broken"],
+        }
+        details = self.rpc.call("Addons.GetAddonDetails", params)["addon"]
+        self.inputstream_evidence["initial_api_details"] = dict(details)
+        if not details.get("enabled"):
+            self.assertEqual(
+                self.rpc.call(
+                    "Addons.SetAddonEnabled",
+                    {"addonid": AIRPLAY_INPUTSTREAM, "enabled": True},
+                ),
+                "OK",
+            )
+            details = self.rpc.call("Addons.GetAddonDetails", params)["addon"]
+        self.assertEqual(details.get("addonid"), AIRPLAY_INPUTSTREAM)
+        self.assertEqual(details.get("version"), AIRPLAY_INPUTSTREAM_VERSION)
+        self.assertTrue(details.get("enabled") is True)
+        self.assertFalse(details.get("broken"))
+        reported_path = str(details.get("path", ""))
+        if reported_path.startswith("special://home/"):
+            reported_path = str(
+                self.profile / reported_path.removeprefix("special://home/")
+            )
+        self.assertEqual(Path(reported_path).resolve(), self.addon_folder.resolve())
+        advanced = ET.fromstring(  # noqa: S314 - own fixed CI profile.
+            (self.profile / "userdata/advancedsettings.xml").read_bytes()
+        )
+        self.assertIsNone(advanced.find("./video/fpsdetect"))
+        self.inputstream_evidence.update(
+            {"enabled": True, "api_details": details, "global_fps_override": False}
+        )
+        before = self.inputstream_mapping()
+        self.inputstream_evidence["before_play"] = before
+        self.assertFalse(before["mapped"], "Inputstream loaded before any test media")
+
+    def is_owned_kodi_process(self, process: Path) -> bool:
+        """Check the dedicated real UID and native Kodi executable together."""
+        status = (process / "status").read_text().splitlines()
+        uid = next(line for line in status if line.startswith("Uid:")).split()[1:]
+        return (
+            len(uid) == 4
+            and all(int(value) == self.account.pw_uid for value in uid)
+            and (process / "exe").readlink().name == "kodi.bin"
+        )
+
+    def owned_kodi_processes(self) -> list[Path]:
+        """Inspect only descendants of this test's dedicated Kodi launch."""
+        pending = [self.kodi.pid]
+        visited: set[int] = set()
+        found = []
+        while pending and len(visited) < 64:
+            pid = pending.pop()
+            if pid in visited:
+                continue
+            visited.add(pid)
+            process = Path("/proc") / str(pid)
+            try:
+                children = (process / "task" / str(pid) / "children").read_text()
+                pending.extend(int(child) for child in children.split())
+                if self.is_owned_kodi_process(process):
+                    found.append(process)
+            except (OSError, StopIteration, ValueError):
+                continue
+        return found
+
+    def has_inputstream_mapping(self, process: Path) -> bool:
+        """Match the executable mapping's actual file identity, not just an addon label."""
+        library_inode = self.addon_library.stat().st_ino
+        for line in (process / "maps").read_text().splitlines():
+            fields = line.split(maxsplit=5)
+            if len(fields) != 6:
+                continue
+            if (
+                "x" in fields[1]
+                and fields[5] == str(self.addon_library)
+                and int(fields[4]) == library_inode
+            ):
+                return True
+        return False
+
+    def inputstream_mapping(self) -> dict[str, object]:
+        """Prove the copied native library is mapped by an owned Kodi descendant."""
+        processes = self.owned_kodi_processes()
+        for process in processes:
+            try:
+                if not self.has_inputstream_mapping(process):
+                    continue
+                digest = hashlib.sha256(self.addon_library.read_bytes()).hexdigest()
+            except (OSError, ValueError):
+                continue
+            self.assertEqual(digest, self.inputstream_evidence["library_sha256"])
+            return {"mapped": True, "pid": int(process.name), "library_sha256": digest}
+        return {"mapped": False, "owned_kodi_processes_checked": len(processes)}
 
     def user_command(self, command: list[str]) -> list[str]:
         """Keep X11 shared-memory peers and audio clients under the same real UID."""
@@ -1028,6 +1177,7 @@ class KodiNativeTests(unittest.TestCase):
             "logs": logs,
             "baseline": self.baseline_record,
             "audio_sink": self.audio_evidence,
+            "inputstream": self.inputstream_evidence,
             "last_observation": self.last_observation,
             "host_failure": host.failure if host else "",
             "host_actions": host.actions if host else [],
@@ -1111,11 +1261,16 @@ class KodiNativeTests(unittest.TestCase):
             and bool(self.last_observation.get("native_video"))
             and elapsed <= 20
         )
+        self.inputstream_evidence["during_play"] = self.inputstream_mapping()
         self.retain_after_failed_proof(fixture, elapsed, proof=proof)
         self.assertTrue(
             proof,
             f"No real Kodi frame and native-video proof within 20s (elapsed={elapsed:.3f})\n"
             + self.diagnostics(),
+        )
+        self.assertTrue(
+            self.inputstream_evidence["during_play"]["mapped"],
+            "Built AirPlay inputstream was not mapped in the actual Kodi player",
         )
         self.assertEqual(self.host.actions.count("start"), 1)
         self.assertNotIn("stop", self.host.actions)
@@ -1139,6 +1294,7 @@ class KodiNativeTests(unittest.TestCase):
             "observation": self.last_observation,
             "baseline": self.baseline_record,
             "audio_sink": self.audio_evidence,
+            "inputstream": self.inputstream_evidence,
             "baseline_pattern_present": False,
             "rendered_pattern_present": True,
             "rendered_patch_rgb": patches,
