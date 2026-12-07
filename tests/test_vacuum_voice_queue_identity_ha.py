@@ -69,13 +69,30 @@ class QueueIdentityHaTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_voice_typed_scope_uses_accepted_queue_identity(self) -> None:
         router = self.hass.data["vacuum_voice"]
+        command = "проверь команду сначала пропылесось кухню затем помой там"
+        before = router.engine.snapshot()
+        refused = await router.voice(
+            command,
+            router.backend.catalog(),
+            robot_entity_id=self.ids["vacuum"],
+        )
+        self.assertFalse(refused["ok"], refused)
+        self.assertEqual(refused["code"], "history_unavailable", refused)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(router.engine.snapshot(), before)
+        # Multi-step previews require available native history just like execution.
+        self.hass.states.async_set(
+            self.ids["cleaning_history"], "2026-12-03T00:00:00+00:00", {}
+        )
+        await self.hass.async_block_till_done()
         robots = router.backend.catalog()
+        self.assertEqual(robots[0].history_entity_id, self.ids["cleaning_history"])
         preview = await router.voice(
-            "проверь команду сначала пропылесось кухню затем помой там",
+            command,
             robots,
             robot_entity_id=self.ids["vacuum"],
         )
-        self.assertEqual(preview["status"], "planned")
+        self.assertEqual(preview["status"], "planned", preview)
         self.assertEqual(
             [task["cleaning_mode"] for task in preview["plan"]],
             ["vacuum_only", "vacuum_and_mop"],
