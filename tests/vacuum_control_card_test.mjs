@@ -181,6 +181,7 @@ function element() {
     disabled: false, hidden: false, textContent: "", dataset: {}, style: {}, children: [], attributes: {},
     setAttribute(key, value) { this.attributes[key] = value; },
     querySelectorAll() { return []; },
+    querySelector() { return null; },
     replaceChildren(...children) { this.children = children; },
     getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 }; },
     setPointerCapture() {}, hasPointerCapture() { return false; }, releasePointerCapture() {},
@@ -649,4 +650,33 @@ test("assistive room clicks add once while pointer follow-up clicks are ignored"
     room.listeners.click({ detail: 0 });
     assert.equal(card._draft.length, 2);
   });
+});
+
+test("zone arrow keys move and Shift arrows resize with map bounds and freshness checks", () => {
+  const card = controller(); card._draft = [];
+  card._geometry = geometry;
+  card._calibration = geometryModule.calibrationFromGeometry(geometry);
+  card._addZone();
+  const id = card._draft[0].id;
+  const original = [...card._draft[0].task.zone[0]];
+  const key = (name, shiftKey = false) => ({ key: name, shiftKey, preventDefault() {} });
+  card._zoneKey(key("ArrowRight"), id);
+  const moved = [...card._draft[0].task.zone[0]];
+  assert.ok(moved[0] > original[0]);
+  assert.equal(moved[2] - moved[0], original[2] - original[0]);
+  card._zoneKey(key("ArrowRight", true), id);
+  const resized = [...card._draft[0].task.zone[0]];
+  assert.equal(resized[0], moved[0]);
+  assert.ok(resized[2] > moved[2]);
+  for (let index = 0; index < 100; index += 1) card._zoneKey(key("ArrowLeft"), id);
+  const edge = model.zoneToMap(card._draft[0].task.zone[0], card._calibration);
+  assert.ok(Math.abs(edge[0]) < .01);
+  assert.ok(edge[2] > edge[0]);
+  const before = [...card._draft[0].task.zone[0]];
+  card._busy = true;
+  card._zoneKey(key("ArrowRight"), id);
+  assert.deepEqual(card._draft[0].task.zone[0], before);
+  card._busy = false; card._robots[0].map_id = "new-map";
+  card._zoneKey(key("ArrowRight"), id);
+  assert.deepEqual(card._draft[0].task.zone[0], before);
 });

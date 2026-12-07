@@ -531,11 +531,21 @@ export class VacuumControlCard extends HTMLElement {
         zoneToMap(entry.task.zone[0], this._calibration);
       const [x0, y0, x1, y1] = zone;
       const group = svgNode("g");
-      group.append(svgNode("rect", {
+      const shape = svgNode("rect", {
         x: x0, y: y0, width: x1 - x0, height: y1 - y0,
         class: "zone-shape", "data-zone-id": entry.id,
-        tabindex: "0", role: "button", "aria-label": entry.label + ". Перетащите зону или её углы.",
-      }));
+        tabindex: "0", role: "button", "aria-pressed": this._activeZone === entry.id,
+        "aria-label": entry.label + ". Стрелки — перемещение, Shift и стрелки — размер.",
+      });
+      shape.addEventListener("click", (event) => {
+        if (event.detail === 0) this._selectZone(entry.id);
+      });
+      shape.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault(); this._selectZone(entry.id);
+        } else this._zoneKey(event, entry.id);
+      });
+      group.append(shape);
       const label = svgNode("text", {
         x: (x0 + x1) / 2, y: y0 + 18 / pixelScale, class: "zone-label", "font-size": 11 / pixelScale,
       });
@@ -551,6 +561,37 @@ export class VacuumControlCard extends HTMLElement {
       nodes.push(group);
     });
     this._els["zone-layer"].replaceChildren(...nodes);
+  }
+
+  _focusZone(entryId) {
+    this._els["zone-layer"].querySelector('.zone-shape[data-zone-id="' + entryId + '"]')?.focus();
+  }
+
+  _selectZone(entryId) {
+    if (this._busy) return;
+    this._activeZone = entryId;
+    this._renderZones();
+    this._focusZone(entryId);
+  }
+
+  _zoneKey(event, entryId) {
+    const direction = {
+      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+    }[event.key];
+    if (!direction || this._busy || !this._geometry || !this._calibration) return;
+    const entry = this._draft.find((item) => item.id === entryId);
+    if (!entry || !targetIsFresh(entry.task, this._robot())) return;
+    event.preventDefault();
+    this._activeZone = entryId;
+    const { width, height } = this._geometry;
+    this._previewZone({
+      id: entryId, startMap: [0, 0], corner: event.shiftKey ? 2 : undefined,
+      zone: zoneToMap(entry.task.zone[0], this._calibration),
+    }, [direction[0] * width * .02 / this._view.scale, direction[1] * height * .02 / this._view.scale]);
+    this._commitZone(entryId);
+    this._zonePreview = undefined;
+    this._renderZones();
+    this._focusZone(entryId);
   }
 
   _roomName(id) {
@@ -584,7 +625,7 @@ export class VacuumControlCard extends HTMLElement {
       this._draft = insertDraft(this._draft, entry);
       this._activeZone = entry.id;
       this._afterDraftChange();
-      this._message("Перетащите зону или измените её размер за углы.");
+      this._message("Перетащите зону или её углы. На клавиатуре: стрелки — перемещение, Shift и стрелки — размер.");
     } catch (error) { this._message(error.message, true); }
   }
 

@@ -179,6 +179,27 @@ async function verifyOrder(cdp) {
   await screenshot("mobile-ordered-plan.png");
 }
 
+async function verifyKeyboardZone() {
+  const zone = page.locator(".zone-shape").last();
+  const coordinates = () => page.evaluate(() =>
+    window.fixtureCard._draft.find((entry) => entry.task.target_type === "zone").task.zone[0]);
+  const before = await coordinates();
+  await zone.press("ArrowRight");
+  const moved = await coordinates();
+  assert.ok(moved[0] > before[0]);
+  assert.equal(moved[2] - moved[0], before[2] - before[0]);
+  assert.equal(await zone.evaluate((element) => element.getRootNode().activeElement === element), true);
+  await zone.press("Shift+ArrowDown");
+  const resized = await coordinates();
+  assert.equal(resized[1], moved[1]);
+  assert.ok(resized[3] > moved[3]);
+  assert.equal(await zone.evaluate((element) => element.getRootNode().activeElement === element), true);
+  await zone.press("ArrowLeft");
+  await zone.press("Shift+ArrowUp");
+  evidence.checks.push("Keyboard arrows move zones, Shift+arrows resize them and focus survives each update");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySuctionFallback() {
   const levels = await page.evaluate(() => {
     const previous = [...window.fixtureRobot.suction_levels];
@@ -280,6 +301,7 @@ async function main() {
   await verifyAccessibleRoomActivation();
   await verifyPinch(cdp);
   await verifyOrder(cdp);
+  await verifyKeyboardZone();
   await verifySuctionFallback();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();
