@@ -68,7 +68,7 @@ test("empty launch is the complete current map in the chosen mode", () => {
 });
 
 test("zones and rooms remain distinct serial jobs in the mixed draft", () => {
-  const zone = { id: 3, task: model.draftTarget(robot, "zone", [300, 400, 100, 200]) };
+  const zone = { id: 3, label: "Зона 3", task: model.draftTarget(robot, "zone", [300, 400, 100, 200]) };
   const tasks = model.launchTasks(robot, "vacuum_only", [entry(2), zone, entry(1)]);
   assert.deepEqual(tasks.map((task) => task.target_type), ["segments", "zone", "segments"]);
   assert.deepEqual(tasks[1].zone, [[100, 200, 300, 400]]);
@@ -1164,4 +1164,33 @@ test("a card without a valid displayed queue identity cannot cancel a plan", asy
     await card._cancel();
     assert.deepEqual(calls, []);
   }
+});
+
+test("zone launch preserves stable draft identities and names across mixed order", () => {
+  const zones = [
+    { id: 101, label: "Зона 1", task: model.draftTarget(robot, "zone", [0, 0, 100, 100]) },
+    { id: 102, label: "Зона 2", task: model.draftTarget(robot, "zone", [100, 100, 200, 200]) },
+  ];
+  const draft = [entry(1), zones[1], zones[0]];
+  const original = structuredClone(draft);
+  for (const mode of ["vacuum_only", "vacuum_and_mop"]) {
+    const tasks = model.launchTasks(robot, mode, draft);
+    assert.deepEqual(tasks.slice(1).map((task) => [task.zone_id, task.zone_name]), [
+      ["102", "Зона 2"], ["101", "Зона 1"],
+    ]);
+    assert.equal(Object.hasOwn(tasks[0], "zone_id"), false);
+    assert.equal(Object.hasOwn(tasks[0], "zone_name"), false);
+    assert.deepEqual(tasks[1].zone, zones[1].task.zone);
+    assert.equal(tasks[1].expected_map_id, robot.map_id);
+  }
+  assert.deepEqual(draft, original);
+});
+
+test("zone launch rejects missing, invalid or duplicate display identities", () => {
+  const valid = { id: 9, label: "Зона 9", task: model.draftTarget(robot, "zone", [0, 0, 100, 100]) };
+  for (const invalid of [
+    { ...valid, id: undefined }, { ...valid, id: "bad id" }, { ...valid, label: "" },
+    { ...valid, label: "x".repeat(81) }, { ...valid, label: "bad\nname" },
+  ]) assert.throws(() => model.launchTasks(robot, "vacuum_only", [invalid]), /зон/i);
+  assert.throws(() => model.launchTasks(robot, "vacuum_only", [valid, { ...valid }]), /зон/i);
 });

@@ -99,6 +99,16 @@ export function taskIsFresh(task, robots) {
     (!task.suction_level || (robot.suction_levels ?? []).includes(task.suction_level));
 }
 
+function zoneDisplay(entry) {
+  const zone_id = entry?.id == null ? "" : String(entry.id);
+  const zone_name = typeof entry?.label === "string" ? entry.label.trim() : "";
+  if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(zone_id) || !zone_name ||
+      [...zone_name].length > 80 || /[\p{C}\p{Z}]/u.test(zone_name.replaceAll(" ", ""))) {
+    throw new Error("У зоны должны быть корректные название и идентификатор.");
+  }
+  return { zone_id, zone_name };
+}
+
 /** Empty means the complete current map; every other entry stays a separate job. */
 export function launchTasks(robot, mode, draft, suctionLevel = "") {
   if (!modeAvailable(robot, mode)) throw new Error("Этот режим сейчас недоступен.");
@@ -112,8 +122,18 @@ export function launchTasks(robot, mode, draft, suctionLevel = "") {
   if (!targets.every((task) => targetIsFresh(task, robot))) {
     throw new Error("Карта изменилась. Удалите устаревшие шаги и выберите комнаты заново.");
   }
-  return targets.map((target) => {
+  const zoneIds = new Set(), zoneNames = new Set();
+  return targets.map((target, index) => {
     const task = { ...structuredClone(target), cleaning_mode: mode };
+    delete task.zone_id; delete task.zone_name;
+    if (target.target_type === "zone") {
+      const display = zoneDisplay(draft[index]);
+      if (zoneIds.has(display.zone_id) || zoneNames.has(display.zone_name)) {
+        throw new Error("Названия и идентификаторы зон должны быть уникальными.");
+      }
+      zoneIds.add(display.zone_id); zoneNames.add(display.zone_name);
+      Object.assign(task, display);
+    }
     if (suctionLevel) task.suction_level = suctionLevel;
     return task;
   });
