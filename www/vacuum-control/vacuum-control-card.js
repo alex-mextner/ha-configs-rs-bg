@@ -105,7 +105,7 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   getCardSize() { return 1; }
-  getGridOptions() { return { columns: 6, rows: 1, min_columns: 3, min_rows: 1 }; }
+  getGridOptions() { return { columns: 6, rows: "auto", min_columns: 3 }; }
 
   _ensureDOM() {
     if (this._els) return;

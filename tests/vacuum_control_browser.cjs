@@ -701,6 +701,54 @@ async function verifyDarkTheme() {
   log(evidence.checks.at(-1));
 }
 
+
+async function verifySectionsGridSizing() {
+  const defaults = await page.evaluate(async () => {
+    const card = window.fixtureCard, parent = card.parentNode, following = card.nextSibling;
+    const grid = document.createElement("div"), holder = document.createElement("div");
+    const next = document.createElement("div");
+    // Match HA Sections: automatic tracks; fixed height only for numeric row options.
+    grid.style.cssText = "display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:auto;row-gap:8px;column-gap:8px";
+    holder.style.position = "relative";
+    next.style.cssText = "grid-column:span 12;height:56px;background:#dae6e8";
+    next.textContent = "Следующая карточка";
+    parent.insertBefore(grid, card);
+    holder.append(card); grid.append(holder, next);
+    const apply = (options) => {
+      holder.style.gridColumn = "span " + (options.columns === "full" ? 12 : options.columns ?? 12);
+      holder.style.gridRow = "span " + (typeof options.rows === "number" ? options.rows : 1);
+      holder.style.height = typeof options.rows === "number" ? (options.rows * 64 - 8) + "px" : "";
+    };
+    const measure = () => {
+      const compact = card.shadowRoot.querySelector("#open").getBoundingClientRect();
+      const frame = holder.getBoundingClientRect(), sibling = next.getBoundingClientRect();
+      return { reservedHeight: frame.height, compactHeight: compact.height,
+        compactBottom: compact.bottom, nextTop: sibling.top, overlap: Math.max(0, compact.bottom - sibling.top) };
+    };
+    window.gridSizingFixture = { card, parent, following, grid, apply, measure };
+    const options = card.getGridOptions();
+    apply(options); await new Promise(requestAnimationFrame);
+    return { options, ...measure() };
+  });
+  assert.ok(defaults.compactBottom <= defaults.nextTop + .5, "Default added cards must not overlap the following Sections row");
+  await screenshot("mobile-sections-default-grid.png");
+  const configured = await page.evaluate(async () => {
+    const fixture = window.gridSizingFixture;
+    fixture.apply({ ...fixture.card.getGridOptions(), columns: 12, rows: "auto" });
+    await new Promise(requestAnimationFrame);
+    return fixture.measure();
+  });
+  assert.ok(configured.compactBottom <= configured.nextTop + .5, "Configured automatic height must remain safe");
+  await page.evaluate(() => {
+    const fixture = window.gridSizingFixture;
+    fixture.parent.insertBefore(fixture.card, fixture.following);
+    fixture.grid.remove(); delete window.gridSizingFixture;
+  });
+  evidence.sectionsGridSizing = { defaults, configuredRowsAuto: configured };
+  evidence.checks.push("Default added cards and explicitly configured automatic-height cards fit the native Sections row contract");
+  log(evidence.checks.at(-1));
+}
+
 async function main() {
   log("Starting synthetic mobile browser evidence; log=" + logPath);
   const url = await startServer();
@@ -715,6 +763,7 @@ async function main() {
   await page.getByRole("button", { name: /Открыть карту уборки/ }).waitFor();
   assert.equal(await page.locator("#card-title").textContent(), "Колян");
   await screenshot("mobile-compact-card.png");
+  await verifySectionsGridSizing();
   await page.getByRole("button", { name: /Открыть карту уборки/ }).click();
   await page.getByRole("button", { name: "Добавить Кухня в план", exact: true }).waitFor();
   assert.equal(await page.locator("#popup-title").textContent(), "Колян");
