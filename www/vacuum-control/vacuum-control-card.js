@@ -23,6 +23,7 @@ const QUEUE_STATES = {
   cancelled: "План отменён", completed: "План выполнен",
   rejected: "План не запущен", unconfirmed: "Результат не подтверждён",
 };
+const TERMINAL_QUEUE_STATES = new Set(["halted", "cancelled", "completed", "rejected", "unconfirmed"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 let entrySequence = 0;
 
@@ -178,7 +179,7 @@ export class VacuumControlCard extends HTMLElement {
       '<section class="plan-column" aria-labelledby="plan-title"><div class="plan-head"><h3 id="plan-title">Порядок уборки <span class="count" id="count"></span></h3><button class="text-button" id="clear" type="button">Очистить</button></div>',
       '<ol class="draft" id="draft" aria-label="Порядок уборки"></ol><p class="empty-plan" id="draft-note">План пуст — будет убран весь текущий этаж. Добавьте комнаты касанием карты.</p></section>',
       '<div id="message" class="message" role="status" aria-live="polite" hidden></div>',
-      '<details id="active-section" class="active" hidden><summary id="queue-state">Текущий план</summary><ol id="active"></ol>',
+      '<details id="active-section" class="active" hidden><summary id="queue-state" aria-live="polite">Текущий план</summary><ol id="active"></ol>',
       '<button class="small-button" id="cancel" type="button">Отменить оставшиеся шаги</button><p class="subtle" id="cancel-note">Текущая уборка продолжится.</p></details>',
       '</div>',
       '<footer class="footer"><div id="wet-requirement" class="wet-requirement" hidden><svg viewBox="0 0 108 70" role="img" aria-label="Пылесос и две съёмные моющие насадки"><defs><linearGradient id="robot-shade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#dce8eb"/></linearGradient></defs><ellipse cx="31" cy="60" rx="25" ry="4" fill="#bcced5" opacity=".4"/><circle cx="31" cy="32" r="27" fill="url(#robot-shade)" stroke="#acbec6" stroke-width="1.5"/><path d="M8 37h46" fill="none" stroke="#a6bcc4" stroke-width="1.5"/><circle cx="31" cy="22" r="8" fill="#d7e4e8" stroke="#a2b9c2"/><circle cx="31" cy="22" r="4" fill="#f7fafb"/><rect x="27" y="8" width="8" height="3" rx="1.5" fill="#849ca6"/><path d="m49 51 10 7m-47-7-9 7" stroke="#a9bec7" stroke-width="2" stroke-linecap="round"/><g fill="#bee4e8" stroke="#65a6b1" stroke-width="1.5"><circle cx="79" cy="22" r="13"/><circle cx="89" cy="51" r="13"/></g><g fill="none" stroke="#8abcc5" stroke-width="1" stroke-dasharray="2 2"><circle cx="79" cy="22" r="8"/><circle cx="89" cy="51" r="8"/></g></svg><p>Для влажной уборки установите моющие насадки<small>Сейчас доступна сухая уборка.</small></p></div><div class="power"><label for="suction">Мощность</label><select id="suction"></select></div>',
@@ -785,15 +786,20 @@ export class VacuumControlCard extends HTMLElement {
     const attrs = this._sensor?.attributes ?? {};
     const queue = Array.isArray(attrs.queue) ? attrs.queue : [];
     const status = attrs.queue_status ?? "idle";
-    const ownsQueue = queue.some((item) => item.robot_entity_id === this._selected);
-    this._els["active-section"].hidden = !ownsQueue;
-    this._els.cancel.hidden = !ownsQueue;
-    this._els["cancel-note"].hidden = !ownsQueue;
+    const tasks = queue.filter((item) => item.robot_entity_id === this._selected);
+    if (Object.hasOwn(attrs, "queue_robot_entity_id")) this._lastQueueRobot = attrs.queue_robot_entity_id;
+    else if (queue.length) this._lastQueueRobot = queue[0].robot_entity_id;
+    else if (status === "idle") this._lastQueueRobot = undefined;
+    const ownsResult = this._lastQueueRobot === this._selected && status !== "idle";
+    const canCancel = tasks.length > 0 && !TERMINAL_QUEUE_STATES.has(status);
+    this._els["active-section"].hidden = !tasks.length && !ownsResult;
+    this._els.cancel.hidden = !canCancel;
+    this._els["cancel-note"].hidden = !canCancel;
     this._els["queue-state"].textContent = attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
-    const signature = JSON.stringify(queue);
+    const signature = JSON.stringify(tasks);
     if (signature === this._queueSignature) return;
     this._queueSignature = signature;
-    this._els.active.replaceChildren(...queue.map((task) => {
+    this._els.active.replaceChildren(...tasks.map((task) => {
       const label = task.label || (task.target_type === "all" ? "Весь этаж" :
         task.target_type === "zone" ? "Зона" : (task.segments ?? []).map((id) => this._roomName(id)).join(", "));
       return node("li", label + " · " + (MODES[task.cleaning_mode] ?? ""));

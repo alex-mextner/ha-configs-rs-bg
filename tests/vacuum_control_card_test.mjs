@@ -680,3 +680,47 @@ test("zone arrow keys move and Shift arrows resize with map bounds and freshness
   card._zoneKey(key("ArrowRight"), id);
   assert.deepEqual(card._draft[0].task.zone[0], before);
 });
+
+test("terminal queue reasons remain visible only on their owning vacuum after tasks clear", () => {
+  withDocument(() => {
+    for (const status of ["halted", "unconfirmed", "completed", "cancelled"]) {
+      const card = controller();
+      for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+      card._sensor = { attributes: {
+        queue: [], queue_status: status, queue_message: "Terminal reason: " + status,
+        queue_robot_entity_id: robot.entity_id,
+      } };
+      card._updateActiveQueue();
+      assert.equal(card._els["active-section"].hidden, false, status);
+      assert.equal(card._els["queue-state"].textContent, "Terminal reason: " + status);
+      assert.equal(card._els.cancel.hidden, true);
+      assert.equal(card._els["cancel-note"].hidden, true);
+      assert.equal(card._els.active.children.length, 0);
+      card._selected = "vacuum.other";
+      card._updateActiveQueue();
+      assert.equal(card._els["active-section"].hidden, true);
+    }
+  });
+});
+
+test("legacy running-to-halted snapshots retain their observed owner without exposing other tasks", () => {
+  withDocument(() => {
+    const card = controller();
+    for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+    const task = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only" };
+    card._sensor = { attributes: {
+      queue: [task, { ...task, robot_entity_id: "vacuum.other" }], queue_status: "running",
+    } };
+    card._updateActiveQueue();
+    assert.equal(card._els.active.children.length, 1);
+    assert.equal(card._els.cancel.hidden, false);
+    Object.assign(card._sensor.attributes, { queue: [], queue_status: "halted", queue_message: "History missing" });
+    card._updateActiveQueue();
+    assert.equal(card._els["active-section"].hidden, false);
+    assert.equal(card._els["queue-state"].textContent, "History missing");
+    assert.equal(card._els.cancel.hidden, true);
+    Object.assign(card._sensor.attributes, { queue_status: "idle", queue_robot_entity_id: null });
+    card._updateActiveQueue();
+    assert.equal(card._els["active-section"].hidden, true);
+  });
+});

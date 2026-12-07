@@ -222,6 +222,43 @@ async function verifySuctionFallback() {
   log(evidence.checks.at(-1));
 }
 
+async function verifyTerminalQueueResults() {
+  await page.evaluate(() => {
+    Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
+      queue: [{ robot_entity_id: "vacuum.fixture", target_type: "all", cleaning_mode: "vacuum_only" }],
+      queue_robot_entity_id: "vacuum.fixture", queue_status: "running", queue_message: "Выполняется",
+    });
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await page.locator("#active-section").isVisible(), true);
+  for (const status of ["halted", "unconfirmed"]) {
+    await page.evaluate((value) => {
+      Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
+        queue: [], queue_status: value, queue_message: "Результат уборки не подтверждён. План остановлен.",
+      });
+      window.fixtureCard.hass = window.fixtureHass;
+    }, status);
+    assert.equal(await page.locator("#active-section").isVisible(), true);
+    assert.match(await page.locator("#queue-state").textContent(), /не подтверждён/);
+    assert.equal(await page.locator("#cancel").isVisible(), false);
+  }
+  await page.locator("#queue-state").scrollIntoViewIfNeeded();
+  await screenshot("mobile-terminal-result.png");
+  await page.evaluate(() => {
+    window.fixtureHass.states["sensor.vacuum_voice"].attributes.queue_robot_entity_id = "vacuum.other";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await page.locator("#active-section").isVisible(), false);
+  await page.evaluate(() => {
+    Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
+      queue: [], queue_robot_entity_id: null, queue_status: "idle", queue_message: "",
+    });
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  evidence.checks.push("Empty halted/unconfirmed plans keep their explanation on the owning vacuum and hide cancellation");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySettings() {
   await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
   await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
@@ -303,6 +340,7 @@ async function main() {
   await verifyOrder(cdp);
   await verifyKeyboardZone();
   await verifySuctionFallback();
+  await verifyTerminalQueueResults();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();
   assert.deepEqual(pageErrors, []);
