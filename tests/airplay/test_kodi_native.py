@@ -6,11 +6,13 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import http.client
 import http.server
 import json
 import math
 import os
 import pwd
+import re
 import secrets
 import shutil
 import signal
@@ -302,6 +304,7 @@ class KodiNativeTests(unittest.TestCase):
         self.last_observation: dict[str, object] = {}
         self.baseline_record: dict[str, object] = {}
         self.audio_evidence: dict[str, object] = {}
+        self.failure_transport: dict[str, object] = {}
         self.stage = "setup"
         self.private_values: list[str] = []
         self.processes: list[subprocess.Popen[bytes]] = []
@@ -710,6 +713,263 @@ class KodiNativeTests(unittest.TestCase):
             text = text.replace(host.url, "[synthetic-relay-url]")
         return text
 
+    def retained_snapshot(self) -> tuple[bytes, str]:
+        """Read at most 256 KiB for one second, only after the live proof failed."""
+        location = urllib.parse.urlsplit(self.host.url)
+        if (
+            location.scheme != "http"
+            or location.hostname != "127.0.0.1"
+            or location.port != self.relay_port
+            or location.query
+            or location.fragment
+        ):
+            return b"", "unexpected_fixture_endpoint"
+        deadline = time.monotonic() + 1
+        connection = http.client.HTTPConnection("127.0.0.1", self.relay_port, timeout=1)
+        data = bytearray()
+        limit = 256 * 1024
+        outcome = "deadline"
+        try:
+            connection.request("GET", location.path)
+            transport = connection.sock
+            remaining = deadline - time.monotonic()
+            if transport is None or remaining <= 0:
+                return bytes(data), outcome
+            transport.settimeout(remaining)
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    return bytes(data), f"http_status_{response.status}"
+                while len(data) < limit:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    transport.settimeout(remaining)
+                    chunk = response.read1(min(65536, limit - len(data)))
+                    if not chunk:
+                        outcome = "eof"
+                        break
+                    data.extend(chunk)
+                else:
+                    outcome = "byte_cap"
+        except (OSError, http.client.HTTPException) as error:
+            outcome = type(error).__name__
+        finally:
+            connection.close()
+        return bytes(data), outcome
+
+    @staticmethod
+    def transport_headers(data: bytes) -> dict[str, object]:
+        """Record fixed TS/PES headers; ffprobe supplies the actual PAT/PMT program map."""
+        counts: dict[int, int] = {}
+        starts = []
+        invalid = 0
+        for offset in range(0, len(data) - 187, 188):
+            packet = data[offset : offset + 188]
+            if packet[0] != 0x47:
+                invalid += 1
+                continue
+            pid = ((packet[1] & 31) << 8) | packet[2]
+            counts[pid] = counts.get(pid, 0) + 1
+            if not packet[1] & 0x40 or not packet[3] & 0x10 or len(starts) >= 32:
+                continue
+            payload_offset = 5 + packet[4] if packet[3] & 0x20 else 4
+            payload = packet[payload_offset:]
+            entry = {
+                "pid": pid,
+                "ts_offset": offset,
+                "payload_prefix_hex": payload[:32].hex(),
+            }
+            if len(payload) >= 6 and payload[:3] == b"\x00\x00\x01":
+                entry["pes_stream_id"] = payload[3]
+                entry["pes_packet_length"] = int.from_bytes(payload[4:6], "big")
+            starts.append(entry)
+        return {
+            "packet_bytes": 188,
+            "packet_count_by_pid": counts,
+            "invalid_sync_packets": invalid,
+            "trailing_bytes": len(data) % 188,
+            "payload_unit_starts": starts,
+        }
+
+    def offline_command(self, command: list[str]) -> tuple[bytes, dict[str, object]]:
+        """Bound EOF-only diagnostics; these results never satisfy the live assertion."""
+        try:
+            result = subprocess.run(  # noqa: S603 - fixed CI codec commands, private bounded input.
+                command,
+                check=False,
+                capture_output=True,
+                timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return b"", {"error": type(error).__name__}
+        return result.stdout, {
+            "returncode": result.returncode,
+            "stdout_bytes": len(result.stdout),
+            "stderr_tail": self.redact_log(
+                result.stderr.decode(errors="replace")[-4000:]
+            ),
+        }
+
+    def offline_frame(self, source: Path, input_format: str) -> dict[str, object]:
+        """Decode one bounded file frame at EOF for comparison, never as a live proof."""
+        frame, record = self.offline_command(
+            [
+                "/usr/bin/ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-threads",
+                "2",
+                "-f",
+                input_format,
+                "-i",
+                str(source),
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-an",
+                "-vf",
+                "scale=640:360:flags=neighbor",
+                "-threads",
+                "2",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]
+        )
+        if len(frame) == FRAME_BYTES:
+            pattern, patches = color_proof(frame)
+            record.update(
+                frame_sha256=hashlib.sha256(frame).hexdigest(),
+                pattern_present=pattern,
+                patch_rgb=patches,
+            )
+        return record
+
+    def retain_after_failed_proof(
+        self, fixture: Path, elapsed: float, *, proof: bool
+    ) -> None:
+        """Keep bounded failure collection outside the unchanged live proof decision."""
+        if proof or elapsed < 20:
+            return
+        try:
+            self.diagnose_failed_transport(fixture, elapsed)
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
+            self.failure_transport["diagnostic_error"] = type(error).__name__
+
+    def diagnose_failed_transport(self, fixture: Path, elapsed: float) -> None:
+        """Snapshot only after a frozen failed 20s result; file EOF is diagnostic only."""
+        record: dict[str, object] = {
+            "diagnostic_only": True,
+            "live_proof_passed": False,
+            "live_elapsed_seconds": round(elapsed, 3),
+            "snapshot_limit_bytes": 256 * 1024,
+            "snapshot_limit_seconds": 1,
+        }
+        self.failure_transport = record
+        try:
+            os.kill(int((self.folder / "native.pid").read_text()), 0)
+            record["native_alive_before_snapshot"] = True
+        except (OSError, ValueError):
+            record["native_alive_before_snapshot"] = False
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.relay_port}/health", timeout=0.5
+            ) as response:
+                record["relay_health_before_snapshot"] = json.loads(response.read(8192))
+        except (OSError, ValueError) as error:
+            record["health_error"] = type(error).__name__
+        started = time.monotonic()
+        data, outcome = self.retained_snapshot()
+        record.update(
+            snapshot_bytes=len(data),
+            snapshot_outcome=outcome,
+            snapshot_elapsed_seconds=round(time.monotonic() - started, 3),
+            snapshot_sha256=hashlib.sha256(data).hexdigest(),
+            transport_headers=self.transport_headers(data),
+        )
+        source = Path(os.environ["UXPLAY_OUTPUT"]) / "kodi-failure-retained.ts"
+        source.write_bytes(data)
+        source.chmod(0o600)
+        record["snapshot_artifact"] = source.name
+        probe, probe_record = self.offline_command(
+            [
+                "/usr/bin/ffprobe",
+                "-v",
+                "warning",
+                "-f",
+                "mpegts",
+                "-count_frames",
+                "-show_programs",
+                "-show_streams",
+                "-show_entries",
+                (
+                    "program=program_id,program_num,pmt_pid,pcr_pid:"
+                    "program_stream=index,id,codec_type,codec_name,width,height,sample_rate,channels:"
+                    "stream=index,id,codec_type,codec_name,width,height,sample_rate,channels,"
+                    "nb_read_frames,start_pts,start_time,duration_ts,duration,extradata_size"
+                ),
+                "-of",
+                "json",
+                str(source),
+            ]
+        )
+        try:
+            probe_record["result"] = json.loads(probe)
+        except ValueError:
+            probe_record["stdout_tail"] = self.redact_log(
+                probe.decode(errors="replace")[-4000:]
+            )
+        record["offline_ffprobe"] = probe_record
+        elementary, elementary_record = self.offline_command(
+            [
+                "/usr/bin/ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-threads",
+                "2",
+                "-f",
+                "mpegts",
+                "-i",
+                str(source),
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-an",
+                "-c:v",
+                "copy",
+                "-f",
+                "h264",
+                "pipe:1",
+            ]
+        )
+        nal_types = [
+            elementary[marker.end()] & 31
+            for marker in re.finditer(rb"\x00\x00(?:\x00)?\x01", elementary)
+            if marker.end() < len(elementary)
+        ]
+        elementary_record.update(nal_count=len(nal_types), nal_types=nal_types[:64])
+        record["offline_elementary_stream"] = elementary_record
+        packet = fixture.read_bytes()
+        if len(packet) >= 13:
+            kind, _timestamp, length = struct.unpack("!BQI", packet[:13])
+            if kind == 1 and len(packet) == 13 + length:
+                original = self.folder / "diagnostic-original-idr.h264"
+                original.write_bytes(packet[13:])
+                record["offline_original_frame"] = self.offline_frame(original, "h264")
+        decoded = self.offline_frame(source, "mpegts")
+        record["offline_retained_frame"] = decoded
+        original_frame = record.get("offline_original_frame", {})
+        record["offline_frame_matches_original"] = bool(
+            decoded.get("frame_sha256")
+            and decoded.get("frame_sha256") == original_frame.get("frame_sha256")
+        )
+
     def persist_diagnostics(self) -> None:
         """Preserve bounded full logs before owned cleanup, including setup failures."""
         logs = {}
@@ -738,6 +998,7 @@ class KodiNativeTests(unittest.TestCase):
             "last_observation": self.last_observation,
             "host_failure": host.failure if host else "",
             "host_actions": host.actions if host else [],
+            "failed_transport": self.failure_transport,
         }
         if self.last_frame:
             record["last_frame"] = {
@@ -815,6 +1076,7 @@ class KodiNativeTests(unittest.TestCase):
             and bool(self.last_observation.get("native_video"))
             and elapsed <= 20
         )
+        self.retain_after_failed_proof(fixture, elapsed, proof=proof)
         self.assertTrue(
             proof,
             f"No real Kodi frame and native-video proof within 20s (elapsed={elapsed:.3f})\n"
