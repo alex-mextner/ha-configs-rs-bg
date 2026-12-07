@@ -181,8 +181,10 @@ async function verifyOrder(cdp) {
 
 async function verifyKeyboardZone() {
   const zone = page.locator(".zone-shape").last();
-  const coordinates = () => page.evaluate(() =>
-    window.fixtureCard._draft.find((entry) => entry.task.target_type === "zone").task.zone[0]);
+  const coordinates = () => zone.evaluate((element) => {
+    const x = Number(element.getAttribute("x")), y = Number(element.getAttribute("y"));
+    return [x, y, x + Number(element.getAttribute("width")), y + Number(element.getAttribute("height"))];
+  });
   const before = await coordinates();
   await zone.press("ArrowRight");
   const moved = await coordinates();
