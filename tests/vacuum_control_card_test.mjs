@@ -564,3 +564,32 @@ test("voice status distinguishes a reported language from an opaque installed pa
   assert.equal(voicePackStatus({ current_packet_id: "EN", current_language: null }), "Установлен пакет EN");
   assert.equal(voicePackStatus({}), "Текущий язык не передан пылесосом.");
 });
+
+
+test("focused switches follow external HA state without waiting for blur", () => {
+  const panel = Object.create(Settings.prototype);
+  const control = { entity_id: "switch.fixture_child_lock", kind: "switch", available: true };
+  const input = element();
+  panel._rows = new Map([[control.entity_id, { input, availability: element() }]]);
+  panel._pending = new Set(); panel.shadowRoot = { activeElement: null };
+  panel._hass = { states: { [control.entity_id]: { state: "on" } } };
+  panel._updateControl(control);
+  assert.equal(input.checked, true);
+  panel.shadowRoot.activeElement = input;
+  panel._hass.states[control.entity_id].state = "off";
+  panel._updateControl(control);
+  assert.equal(input.checked, false);
+});
+
+test("focused value edits stay intact until blur reconciles the latest HA value", () => {
+  const panel = Object.create(Settings.prototype);
+  const control = { entity_id: "number.fixture_volume", kind: "number", available: true };
+  const input = element(); input.value = "25";
+  panel._rows = new Map([[control.entity_id, { input, availability: element() }]]);
+  panel._pending = new Set(); panel.shadowRoot = { activeElement: input };
+  panel._hass = { states: { [control.entity_id]: { state: "75" } } };
+  panel._updateControl(control);
+  assert.equal(input.value, "25");
+  panel._updateControl(control, false);
+  assert.equal(input.value, "75");
+});

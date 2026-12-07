@@ -223,6 +223,12 @@ export class VacuumControlSettings extends HTMLElement {
       field = input; input.addEventListener("click", () => this._change(control));
     }
     input.setAttribute("aria-label", control.name);
+    if (["select", "number", "time"].includes(control.kind)) {
+      input.addEventListener("blur", () => {
+        const latest = this._robot?.controls?.find((entry) => entry.entity_id === control.entity_id);
+        if (latest) this._updateControl(latest, false);
+      });
+    }
     row.append(description, field);
     this._rows.set(control.entity_id, { row, input, availability });
     return row;
@@ -248,7 +254,7 @@ export class VacuumControlSettings extends HTMLElement {
     return control.kind === "button" || !["unknown", undefined, null].includes(state);
   }
 
-  _updateControl(control) {
+  _updateControl(control, preserveEdit = true) {
     const elements = this._rows.get(control.entity_id);
     if (!elements) return;
     const state = this._controlState(control);
@@ -258,7 +264,9 @@ export class VacuumControlSettings extends HTMLElement {
     elements.availability.textContent = pending ? "Применяется…" : !available ? "Сейчас недоступно" : "";
     elements.availability.hidden = available && !pending;
     this._updateOptionLabels(elements.input, control);
-    if (this.shadowRoot.activeElement === elements.input) return;
+    const editing = ["select", "number", "time"].includes(control.kind) &&
+      this.shadowRoot.activeElement === elements.input;
+    if (preserveEdit && editing) return;
     this._displayControlValue(elements.input, control, state, available);
   }
 

@@ -168,7 +168,31 @@ async function verifyOrder(cdp) {
 async function verifySettings() {
   await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
   await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
-  assert.equal(await page.getByRole("switch", { name: "Усиление на коврах", exact: true }).isChecked(), true);
+  const carpet = page.getByRole("switch", { name: "Усиление на коврах", exact: true });
+  assert.equal(await carpet.isChecked(), true);
+  await carpet.focus();
+  await page.evaluate(() => {
+    window.fixtureHass.states["switch.fixture_carpet"].state = "off";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await carpet.isChecked(), false, "Focused switches must show external HA changes");
+  const volume = page.getByRole("spinbutton", { name: "Громкость пылесоса", exact: true });
+  await volume.focus();
+  await page.evaluate(() => {
+    window.fixtureHass.states["number.fixture_volume"].state = "75";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await volume.inputValue(), "65", "Focused text edits must not be overwritten");
+  await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).click();
+  assert.equal(await volume.inputValue(), "75", "Blur must reconcile deferred external values");
+  await page.evaluate(() => {
+    window.fixtureHass.states["switch.fixture_carpet"].state = "on";
+    window.fixtureHass.states["number.fixture_volume"].state = "65";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
+  evidence.checks.push("Focused switches and deferred text fields reconcile external HA state without sending device commands");
+  log(evidence.checks.at(-1));
   const suction = page.getByRole("combobox", { name: "Сила всасывания", exact: true });
   assert.equal(await suction.inputValue(), "standard");
   assert.equal(await suction.locator("option:checked").textContent(), "Обычная");
