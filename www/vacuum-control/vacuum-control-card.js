@@ -302,9 +302,9 @@ export class VacuumControlCard extends HTMLElement {
     const summary = robot ? this._stateText() + (floor ? " · " + floor : "") :
       (this._selected ? "Ожидается каталог уборки" : "Укажите пылесос в настройках карточки");
     const { status, owner } = this._queueSnapshot();
-    const unresolved = Boolean(this._selected) && owner === this._selected &&
-      ["halted", "unconfirmed"].includes(status);
-    const text = unresolved ? QUEUE_STATES[status] + " · " + summary : summary;
+    const showResult = Boolean(this._selected) && owner === this._selected &&
+      ["halted", "unconfirmed", "cancelled"].includes(status);
+    const text = showResult ? QUEUE_STATES[status] + " · " + summary : summary;
     this._els["card-state"].textContent = text;
     this._els["device-state"].textContent = this._stateText();
     this._els.open.setAttribute("aria-label", title + ". " + text + ". Открыть карту уборки");

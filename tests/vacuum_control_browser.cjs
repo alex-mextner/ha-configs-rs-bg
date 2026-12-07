@@ -503,6 +503,37 @@ async function verifyTerminalQueueResults() {
   log(evidence.checks.at(-1));
 }
 
+
+async function verifyEngineCancelledResult() {
+  const snapshot = engineFixture("vacuum_queue_cancelled.json");
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await page.evaluate((data) => {
+    const hass = window.fixtureHass, sensor = hass.states["sensor.vacuum_voice"];
+    window.cancelledEngineBaseline = { attributes: sensor.attributes, vacuum: hass.states["vacuum.fixture"] };
+    sensor.attributes = { ...sensor.attributes, ...structuredClone(data) };
+    hass.states["vacuum.fixture"] = { ...hass.states["vacuum.fixture"], state: "cleaning" };
+    window.fixtureCard.hass = hass;
+  }, snapshot);
+  assert.ok((await page.locator("#card-state").textContent()).startsWith("План отменён · Убирает"));
+  assert.match(await page.locator("#open").getAttribute("aria-label"), /План отменён/);
+  await screenshot("mobile-cancelled-compact.png");
+  await page.getByRole("button", { name: /Открыть карту уборки/ }).click();
+  assert.equal(await page.locator("#active-section").isVisible(), true);
+  assert.equal(await page.locator("#active li").count(), 0);
+  assert.equal(await page.locator("#queue-state").textContent(), snapshot.queue_message);
+  assert.equal(await page.locator("#cancel").isVisible(), false);
+  await page.locator("#queue-state").scrollIntoViewIfNeeded();
+  await screenshot("mobile-cancelled-result.png");
+  await page.evaluate(() => {
+    const baseline = window.cancelledEngineBaseline;
+    window.fixtureHass.states["sensor.vacuum_voice"].attributes = baseline.attributes;
+    window.fixtureHass.states["vacuum.fixture"] = baseline.vacuum;
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  evidence.checks.push("The actual Engine.cancel synthetic fixture shows an explicit cancelled compact summary and the physical-cleaning distinction");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySettings() {
   await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
   await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
@@ -623,6 +654,7 @@ async function main() {
   await verifyAcceptedZoneHandoff();
   await verifyQueueCancellationScope();
   await verifyTerminalQueueResults();
+  await verifyEngineCancelledResult();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();
   await verifyDarkTheme();

@@ -1292,3 +1292,27 @@ test("active zone handoff deduplicates by identity independently of display name
   card._sensor.attributes.queue[0].zone_name = draft.label;
   assert.equal(card._visibleZones().length, 2, "Equal names never collapse different zone identities");
 });
+
+test("actual Engine cancellation is explicit on the closed compact card and its popup", async () => {
+  const snapshot = JSON.parse(await readFile(new URL("fixtures/vacuum_queue_cancelled.json", import.meta.url), "utf8"));
+  const card = controller();
+  card._opened = false;
+  card._hass.states[robot.entity_id].state = "cleaning";
+  card._sensor = { attributes: structuredClone(snapshot) };
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open",
+    "active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+  card._updateSummary();
+  assert.ok(card._els["card-state"].textContent.startsWith("План отменён · Убирает"));
+  assert.match(card._els.open.attributes["aria-label"], /План отменён/);
+  withDocument(() => card._updateActiveQueue());
+  assert.equal(card._els["active-section"].hidden, false);
+  assert.equal(card._els["queue-state"].textContent, snapshot.queue_message);
+  assert.equal(card._els.cancel.hidden, true);
+  card._sensor.attributes.queue_robot_entity_id = "vacuum.other";
+  card._updateSummary();
+  assert.doesNotMatch(card._els["card-state"].textContent, /План отменён/);
+  card._sensor.attributes.queue_robot_entity_id = robot.entity_id;
+  card._sensor.attributes.queue_status = "idle";
+  card._updateSummary();
+  assert.doesNotMatch(card._els["card-state"].textContent, /План отменён/);
+});
