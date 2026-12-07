@@ -63,6 +63,12 @@ class NativeGuardTests(unittest.TestCase):
             self.assertEqual(json.loads(connection.recv(4096)[1:])["event"], "idle")
             self.assertEqual(child.wait(timeout=5), 0)
 
+    def test_flv_origin_and_seek_keep_one_source_clock(self) -> None:
+        """Check both arrival orders and source clocks without running media."""
+        with native_guard_case("flv_clock_guards") as (child, connection, _):
+            self.assertEqual(json.loads(connection.recv(4096)[1:])["event"], "idle")
+            self.assertEqual(child.wait(timeout=2), 0)
+
     def test_bootstrap_waits_for_briefly_descheduled_reader(self) -> None:
         """A retained prefix larger than SO_SNDBUF arrives intact after a short pause."""
         with native_guard_case("bootstrap_backpressure") as (child, connection, _):

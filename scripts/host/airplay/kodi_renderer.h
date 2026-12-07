@@ -29,6 +29,7 @@ void kodi_renderer_hls_cleanup();
 KodiPlaybackInfo kodi_renderer_hls_info();
 #ifdef HA_KODI_FIXTURE
 int kodi_renderer_fixture_bootstrap();
+int kodi_renderer_fixture_flv_clock();
 void kodi_renderer_fixture_pipeline_error();
 #endif
 #endif

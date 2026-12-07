@@ -667,11 +667,21 @@ class HlsNativeTests(HlsHarness):
         self.assertNotEqual(old_url, new_url)
         self.assertAlmostEqual(self.info()["position"], 3.0, delta=0.05)
         self.host.release.set()
+        deadline = time.monotonic() + 2
+        seek_info = self.info()
+        while seek_info["position"] <= 3.1 and time.monotonic() < deadline:
+            time.sleep(0.03)
+            seek_info = self.info()
+        self.assertEqual(seek_info.get("rate"), 1, self.log_path.read_text())
+        self.assertGreater(seek_info["position"], 3.1, self.log_path.read_text())
+        self.assertLess(seek_info["position"], 6.0, self.log_path.read_text())
         self.assertTrue(capture.done.wait(8), self.log_path.read_text())
         self.assertIsNone(capture.error)
         output = self.folder / "seek.flv"
         output.write_bytes(capture.data)
-        self.assertEqual(video_hashes(output), video_hashes(source)[90:])
+        self.assertEqual(
+            video_hashes(output), video_hashes(source)[90:], self.log_path.read_text()
+        )
         self.host.release.clear()
         self.play(source.name)
         stopped_url, _ = self.capture(2)

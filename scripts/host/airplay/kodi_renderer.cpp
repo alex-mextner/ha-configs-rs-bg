@@ -412,6 +412,41 @@ void flv_put_time(unsigned char *data, guint32 timestamp) {
     data[7] = static_cast<unsigned char>(timestamp >> 24);
 }
 
+void flv_initial_origin(Output *out, const FlvStamp &stamp) {
+    if (out->flv_origin_set) return;
+    // URI tracks share running-time zero. A positive first video DTS must not
+    // move the origin past leading audio that arrives later. Include observed
+    // negative decoder preroll, but never revise a published clock afterward.
+    out->flv_origin_ms = out->hls ? std::min<gint64>(0, stamp.dts_ms) : stamp.dts_ms;
+    for (const auto *queue : {&out->flv_video, &out->flv_audio})
+        if (!queue->empty())
+            out->flv_origin_ms = std::min(out->flv_origin_ms, queue->front().dts_ms);
+    out->flv_origin_set = true;
+}
+
+bool flv_normalized_stamp(Output *out, const FlvStamp &stamp, bool video,
+                          guint32 *dts, gint32 *cts) {
+    const gint64 normalized = stamp.dts_ms - out->flv_origin_ms;
+    const gint64 composition = stamp.pts_ms - stamp.dts_ms;
+    if (normalized < 0) {
+        // An unseen later track can have earlier negative preroll. It cannot
+        // be represented after this origin was published; fail, never clamp.
+        g_printerr("stage=kodi_media_failure reason=flv_timestamp_before_origin source_role=%s dts_ms=%lld origin_ms=%lld\n",
+                   video ? "video" : "audio", static_cast<long long>(stamp.dts_ms),
+                   static_cast<long long>(out->flv_origin_ms));
+        return false;
+    }
+    if (normalized > G_MAXUINT32 ||
+            (video && (composition < -8388608 || composition > 8388607))) {
+        g_printerr("stage=kodi_media_failure reason=flv_timestamp_range source_role=%s\n",
+                   video ? "video" : "audio");
+        return false;
+    }
+    *dts = static_cast<guint32>(normalized);
+    *cts = video ? static_cast<gint32>(composition) : 0;
+    return true;
+}
+
 bool flv_media_stamp(Output *out, std::vector<unsigned char> *tag, bool video) {
     std::lock_guard<std::mutex> guard(out->flv_lock);
     auto &pending = video ? out->flv_video : out->flv_audio;
@@ -419,28 +454,20 @@ bool flv_media_stamp(Output *out, std::vector<unsigned char> *tag, bool video) {
     if (pending.empty() || pending.front().bytes != tag->size() - framing)
         return false;
     const FlvStamp stamp = pending.front();
-    if (!out->flv_origin_set) {
-        out->flv_origin_ms = stamp.dts_ms;
-        for (const auto *queue : {&out->flv_video, &out->flv_audio})
-            if (!queue->empty())
-                out->flv_origin_ms = std::min(out->flv_origin_ms, queue->front().dts_ms);
-        out->flv_origin_set = true;
-    }
-    const gint64 dts = stamp.dts_ms - out->flv_origin_ms;
-    const gint64 cts = stamp.pts_ms - stamp.dts_ms;
-    if (dts < 0 || dts > G_MAXUINT32 ||
-            (video && (cts < -8388608 || cts > 8388607)))
-        return false;
-    flv_put_time(tag->data(), static_cast<guint32>(dts));
+    flv_initial_origin(out, stamp);
+    guint32 dts;
+    gint32 cts;
+    if (!flv_normalized_stamp(out, stamp, video, &dts, &cts)) return false;
+    flv_put_time(tag->data(), dts);
     if (video) {
         // FLV CompositionTime is signed24. Stock flvmux clamps negative
         // offsets; retain the exact input association and restore that field.
-        const guint32 encoded = static_cast<guint32>(static_cast<gint32>(cts));
+        const guint32 encoded = static_cast<guint32>(cts);
         (*tag)[13] = static_cast<unsigned char>(encoded >> 16);
         (*tag)[14] = static_cast<unsigned char>(encoded >> 8);
         (*tag)[15] = static_cast<unsigned char>(encoded);
     }
-    out->flv_last_dts = static_cast<guint32>(dts);
+    out->flv_last_dts = dts;
     pending.pop_front();
     return true;
 }
@@ -487,8 +514,9 @@ bool flv_tag(Output *out, const unsigned char *data, size_t size,
         if (!flv_media_stamp(out, corrected, video)) return false;
         *keyframe = video && (data[11] >> 4) == 1 && out->keyframe;
     } else {
-        // Codec and metadata tags carry no original access unit timestamp.
-        flv_put_time(corrected->data(), out->flv_last_dts);
+        // onMetaData describes the whole file. A nonzero script-tag timestamp
+        // makes FFmpeg expose that global metadata as a timed text stream.
+        flv_put_time(corrected->data(), data[0] == 18 ? 0 : out->flv_last_dts);
     }
     return true;
 }
@@ -1026,6 +1054,52 @@ GstFlowReturn new_preroll(GstAppSink *sink, gpointer opaque) {
     return okay ? GST_FLOW_OK : GST_FLOW_ERROR;
 }
 
+bool flv_running_segment(const GstSegment *source, GstSegment *running) {
+    if (!source || source->format != GST_FORMAT_TIME ||
+            source->rate != 1.0 || source->applied_rate != 1.0 || source->offset)
+        return false;
+    *running = *source;
+    running->start = gst_segment_to_running_time(source, GST_FORMAT_TIME, source->start);
+    running->base = running->start;
+    if (GST_CLOCK_TIME_IS_VALID(source->stop))
+        running->stop = gst_segment_to_running_time(source, GST_FORMAT_TIME, source->stop);
+    if (GST_CLOCK_TIME_IS_VALID(source->position))
+        running->position = gst_segment_to_running_time(source, GST_FORMAT_TIME, source->position);
+    // Buffers from streamable flvmux already contain running-time PTS. Keep
+    // their identity clock mapping while time retains the source seek position.
+    return GST_CLOCK_TIME_IS_VALID(running->start) &&
+        (!GST_CLOCK_TIME_IS_VALID(source->stop) || GST_CLOCK_TIME_IS_VALID(running->stop)) &&
+        (!GST_CLOCK_TIME_IS_VALID(source->position) || GST_CLOCK_TIME_IS_VALID(running->position));
+}
+
+GstPadProbeReturn flv_output_segment(GstPad *, GstPadProbeInfo *info, gpointer opaque) {
+    GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_SEGMENT) return GST_PAD_PROBE_OK;
+    const GstSegment *source = nullptr;
+    gst_event_parse_segment(event, &source);
+    GstSegment running;
+    if (!flv_running_segment(source, &running)) {
+        fail_output(static_cast<Output *>(opaque), "flv_output_segment");
+        return GST_PAD_PROBE_DROP;
+    }
+    GstEvent *replacement = gst_event_new_segment(&running);
+    gst_event_set_seqnum(replacement, gst_event_get_seqnum(event));
+    gst_event_set_running_time_offset(replacement, gst_event_get_running_time_offset(event));
+    GST_PAD_PROBE_INFO_DATA(info) = replacement;
+    gst_event_unref(event);
+    return GST_PAD_PROBE_OK;
+}
+
+bool install_flv_output(Output *out, GstElement *sink) {
+    if (!out->flv) return true;
+    GstPad *pad = gst_element_get_static_pad(sink, "sink");
+    if (!pad) return false;
+    const gulong id = gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+                                       flv_output_segment, out, nullptr);
+    gst_object_unref(pad);
+    return id != 0;
+}
+
 void uri_source_setup(GstElement *, GstElement *source, gpointer) {
     GObjectClass *klass = G_OBJECT_GET_CLASS(source);
     if (g_object_class_find_property(klass, "timeout"))
@@ -1350,6 +1424,10 @@ bool create_uri_pipeline(const char *uri, double start_position) {
     g_signal_connect(media.sink, "new-sample", G_CALLBACK(new_sample), media.output.get());
     gst_bus_set_sync_handler(media.bus, bus_message, media.output.get(), nullptr);
     gst_object_unref(media.output->mux); // pipeline retains the borrowed reference
+    if (!install_flv_output(media.output.get(), media.sink)) {
+        stop_media();
+        return false;
+    }
     if (gst_element_set_state(pipeline, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE) {
         stop_media();
         return false;
@@ -1710,6 +1788,82 @@ int kodi_renderer_fixture_bootstrap() {
     for (size_t i = 0; i < prefix.size(); i += 188) prefix[i] = 0x47;
     if (!send_ts(&out, prefix.data(), prefix.size())) return 11;
     return 0;
+}
+
+static guint32 fixture_flv_time(const std::vector<unsigned char> &tag) {
+    return flv_u24(tag.data() + 4) | (static_cast<guint32>(tag[7]) << 24);
+}
+
+static bool fixture_flv_stamp(Output *out, bool video, gint64 pts, gint64 dts,
+                               std::vector<unsigned char> *tag) {
+    (video ? out->flv_video : out->flv_audio).push_back({pts, dts, 1});
+    return flv_media_stamp(out, tag, video);
+}
+
+static bool fixture_flv_order(bool audio_first) {
+    Output out;
+    out.hls = true;
+    out.audio_ct = 4; // A declared audio track need not already have a buffer.
+    std::vector<unsigned char> video(21), audio(18);
+    bool okay;
+    if (audio_first) {
+        okay = fixture_flv_stamp(&out, false, 0, 0, &audio) &&
+            fixture_flv_stamp(&out, true, 300, 350, &video);
+    } else {
+        okay = fixture_flv_stamp(&out, true, 300, 350, &video) &&
+            fixture_flv_stamp(&out, false, 0, 0, &audio);
+    }
+    return okay && out.flv_origin_ms == 0 && fixture_flv_time(video) == 350 &&
+        fixture_flv_time(audio) == 0 && flv_u24(video.data() + 13) == 0xffffce;
+}
+
+static bool fixture_flv_negative_preroll() {
+    Output out;
+    out.hls = true;
+    std::vector<unsigned char> video(21), audio(18);
+    // The mux already has this real video buffer when it emits leading audio.
+    out.flv_video.push_back({0, -67, 1});
+    if (!fixture_flv_stamp(&out, false, 0, 0, &audio) ||
+            !flv_media_stamp(&out, &video, true)) return false;
+    return out.flv_origin_ms == -67 && fixture_flv_time(video) == 0 &&
+        fixture_flv_time(audio) == 67 && flv_u24(video.data() + 13) == 67;
+}
+
+static bool fixture_flv_unseen_earlier_timestamp() {
+    Output out;
+    out.hls = true;
+    std::vector<unsigned char> video(21), audio(18);
+    if (!fixture_flv_stamp(&out, true, 350, 350, &video)) return false;
+    return !fixture_flv_stamp(&out, false, -1, -1, &audio) &&
+        out.flv_origin_ms == 0 && out.flv_audio.size() == 1;
+}
+
+static bool fixture_flv_seek_segment(GstClockTime base) {
+    GstSegment source, running;
+    gst_segment_init(&source, GST_FORMAT_TIME);
+    source.start = source.time = source.position = 3 * GST_SECOND;
+    source.stop = source.duration = 6 * GST_SECOND;
+    source.base = base;
+    if (!flv_running_segment(&source, &running)) return false;
+    const GstClockTime sample = base + GST_SECOND / 2;
+    return running.start == base && running.stop == base + 3 * GST_SECOND &&
+        running.position == base && running.time == 3 * GST_SECOND &&
+        gst_segment_to_running_time(&running, GST_FORMAT_TIME, sample) == sample &&
+        gst_segment_to_stream_time(&running, GST_FORMAT_TIME, sample) ==
+            3 * GST_SECOND + GST_SECOND / 2;
+}
+
+// Pure state checks call the actual timestamp/segment functions; no pipeline or
+// media buffer is created, decoded, rendered or sent through the private socket.
+int kodi_renderer_fixture_flv_clock() {
+    if (gst_is_initialized()) return 20;
+    if (!fixture_flv_order(false)) return 21;
+    if (!fixture_flv_order(true)) return 22;
+    if (!fixture_flv_negative_preroll()) return 23;
+    if (!fixture_flv_unseen_earlier_timestamp()) return 24;
+    if (!fixture_flv_seek_segment(0)) return 25;
+    if (!fixture_flv_seek_segment(GST_SECOND / 4)) return 26;
+    return gst_is_initialized() ? 27 : 0;
 }
 
 // The test target posts a genuine bus error; this entry is absent from UxPlay.

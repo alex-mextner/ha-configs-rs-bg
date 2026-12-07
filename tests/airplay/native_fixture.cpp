@@ -126,6 +126,18 @@ static int fixture_finish(const std::string &mode, bool only_audio, int argc, ch
     return 0;
 }
 
+static bool fixture_guard_mode(const std::string &mode, const char *path, int *result) {
+    if (mode == "bootstrap_backpressure")
+        *result = kodi_renderer_fixture_bootstrap();
+    else if (mode == "uri_policy")
+        *result = kodi_uri_policy_fixture(path);
+    else if (mode == "clock_guards")
+        *result = kodi_renderer_fixture_flv_clock();
+    else
+        return false;
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4 && argc != 5) return 2;
     kodi_socket = argv[1];
@@ -135,8 +147,8 @@ int main(int argc, char **argv) {
     const bool framed_flv = mode.rfind("flv_", 0) == 0;
     if (framed_flv) mode.erase(0, 4);
     if (kodi_renderer_init(argv[1], framed_flv) != 0) return 3;
-    if (mode == "bootstrap_backpressure") return kodi_renderer_fixture_bootstrap();
-    if (mode == "uri_policy") return kodi_uri_policy_fixture(argv[2]);
+    int guard_result;
+    if (fixture_guard_mode(mode, argv[2], &guard_result)) return guard_result;
     fixture_audio_ct = (mode == "eld" || mode == "late_eld") ? 8 : 4;
     if (mode == "delayed_join") fixture_delay_us = 5000;
     // Full-HD input follows its real 30 fps cadence; each IDR still bursts into IPC.
