@@ -1062,10 +1062,15 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   _cancelGestures() {
+    const hadZonePreview = Boolean(this._zonePreview);
     const pointers = [...(this._pointers?.keys() ?? [])];
     this._pointers?.clear();
     this._gesture = undefined;
     this._zonePreview = undefined;
+    if (hadZonePreview) {
+      this._renderLabels();
+      this._renderZones();
+    }
     for (const pointerId of pointers) {
       if (this._els?.["map-svg"]?.hasPointerCapture?.(pointerId)) {
         this._els["map-svg"].releasePointerCapture(pointerId);

@@ -229,6 +229,55 @@ async function verifyStableZoneNames() {
   log(evidence.checks.at(-1));
 }
 
+
+async function verifyZonePreviewRollback() {
+  const zone = page.locator(".zone-shape").last();
+  const coordinates = () => zone.evaluate((element) => {
+    const x = Number(element.getAttribute("x")), y = Number(element.getAttribute("y"));
+    return [x, y, x + Number(element.getAttribute("width")), y + Number(element.getAttribute("height"))];
+  });
+  const before = await coordinates();
+  const stored = await page.evaluate(() => {
+    window.zoneRetryDraft = structuredClone(window.fixtureCard._draft);
+    window.zoneRetryService = window.fixtureHass.callWS;
+    window.zoneRetryCalls = [];
+    window.fixtureHass.callWS = async (request) => {
+      window.zoneRetryCalls.push(structuredClone(request));
+      return { response: { ok: window.zoneRetryCalls.length > 1, message: "Synthetic preflight result" } };
+    };
+    return window.fixtureCard._draft.find((entry) => entry.task.target_type === "zone").task.zone[0];
+  });
+  await page.locator("#dry").focus();
+  const bounds = await zone.boundingBox();
+  assert.ok(bounds);
+  const start = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 24, start.y + 10, { steps: 3 });
+  assert.equal(await page.evaluate(() => Boolean(window.fixtureCard._zonePreview)), true);
+  assert.notDeepEqual(await coordinates(), before);
+  assert.equal(await page.locator("#dry").evaluate((element) => element.getRootNode().activeElement === element), true);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.zoneRetryCalls.length === 1 && !window.fixtureCard._busy);
+  await page.mouse.up();
+  assert.deepEqual(await coordinates(), before);
+  await page.getByRole("button", { name: "Сухая", exact: true }).click();
+  await page.waitForFunction(() => window.zoneRetryCalls.length === 3 && !window.fixtureCard._busy);
+  const calls = await page.evaluate(() => window.zoneRetryCalls);
+  assert.deepEqual(calls.map((call) => call.service_data.dry_run), [true, true, false]);
+  for (const call of calls) {
+    assert.deepEqual(call.service_data.tasks.find((task) => task.target_type === "zone").zone[0], stored);
+  }
+  await page.evaluate(() => {
+    window.fixtureHass.callWS = window.zoneRetryService;
+    window.fixtureCard._draft = window.zoneRetryDraft;
+    window.fixtureCard._afterDraftChange();
+    window.fixtureCard._message("");
+  });
+  evidence.checks.push("A held zone drag canceled by launch is repainted before rejected preflight and safe retry");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySuctionFallback() {
   const levels = await page.evaluate(() => {
     const previous = [...window.fixtureRobot.suction_levels];
@@ -445,6 +494,7 @@ async function main() {
   await verifyOrder(cdp);
   await verifyKeyboardZone();
   await verifyStableZoneNames();
+  await verifyZonePreviewRollback();
   await verifySuctionFallback();
   await verifyQueueCancellationScope();
   await verifyTerminalQueueResults();

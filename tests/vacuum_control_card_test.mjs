@@ -1001,3 +1001,43 @@ test("closed compact cards retain a legacy queue owner across a running-to-halte
   card.hass = card._hass;
   assert.doesNotMatch(card._els.open.attributes["aria-label"], /приостановлен/);
 });
+
+test("rejected preflight restores rendered zone coordinates before a retry submits them", async () => {
+  let card, pending, stored, rendered, calls;
+  withDocument(() => {
+    card = mapController();
+    card._renderZones = Card.prototype._renderZones;
+    card._addZone();
+    card._renderZones();
+    stored = [...card._draft[0].task.zone[0]];
+    rendered = () => {
+      const shape = card._els["zone-layer"].children[0].children[0].attributes;
+      const x = Number(shape.x), y = Number(shape.y);
+      return [x, y, x + Number(shape.width), y + Number(shape.height)];
+    };
+    const zoneTarget = { closest() { return { dataset: { zoneId: String(card._draft[0].id) } }; } };
+    card._mapDown(event(1, 180, 140, zoneTarget));
+    card._mapMove(event(1, 220, 160, zoneTarget));
+    assert.ok(card._zonePreview);
+    assert.notDeepEqual(rendered(), model.zoneToMap(stored, card._calibration));
+    assert.deepEqual(card._draft[0].task.zone[0], stored);
+    calls = [];
+    card._call = async (_service, data) => {
+      calls.push(structuredClone(data));
+      return { ok: calls.length > 1, message: calls.length === 1 ? "План отклонён" : "Готово" };
+    };
+    pending = card._submit("vacuum_only");
+  });
+  await pending;
+  assert.equal(card._zonePreview, undefined);
+  assert.deepEqual(rendered(), model.zoneToMap(stored, card._calibration));
+  assert.deepEqual(calls[0].tasks[0].zone[0], stored);
+  assert.equal(card._draft.length, 1);
+  withDocument(() => { pending = card._submit("vacuum_only"); });
+  await pending;
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].dry_run, true);
+  assert.equal(calls[2].dry_run, false);
+  assert.deepEqual(calls[1].tasks[0].zone[0], stored);
+  assert.deepEqual(calls[2].tasks[0].zone[0], stored);
+});
