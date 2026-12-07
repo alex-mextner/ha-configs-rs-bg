@@ -398,6 +398,87 @@ async function verifyAcceptedZoneHandoff() {
   log(evidence.checks.at(-1));
 }
 
+
+async function verifyClearCancelsRoomGestures() {
+  const baseline = await page.evaluate(() => ({
+    draft: structuredClone(window.fixtureCard._draft),
+    activeZone: window.fixtureCard._activeZone, view: { ...window.fixtureCard._view },
+  }));
+  for (const dragging of [false, true]) {
+    await page.evaluate(() => {
+      const card = window.fixtureCard, room = window.fixtureRobot.rooms.find((item) => item.id !== 1);
+      card._draft = [{ id: "clear-baseline", label: room.name, task: {
+        robot_entity_id: window.fixtureRobot.entity_id, target_type: "segments",
+        expected_map_id: window.fixtureRobot.map_id, segments: [room.id],
+      } }];
+      card._activeZone = undefined; card._afterDraftChange();
+    });
+    await page.locator("#reset-view").click();
+    await page.locator("#clear").focus();
+    const start = await roomCenter(1);
+    const end = dragging ? await page.locator("#draft li").evaluate((row) => {
+      const rect = row.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }) : start;
+    await page.mouse.move(start.x, start.y); await page.mouse.down();
+    if (dragging) await page.mouse.move(end.x, end.y, { steps: 8 });
+    assert.equal(await page.evaluate(() => window.fixtureCard._gesture?.kind), dragging ? "room-drag" : "room");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("#draft li").count(), 0);
+    await page.mouse.up();
+    assert.equal(await page.locator("#draft li").count(), 0);
+    assert.deepEqual(await page.evaluate(() => ({
+      pointers: window.fixtureCard._pointers.size, gesture: window.fixtureCard._gesture ?? null,
+    })), { pointers: 0, gesture: null });
+    assert.equal(await page.locator("#dry").getAttribute("title"), "Убрать весь текущий этаж");
+  }
+  await page.evaluate((saved) => {
+    const card = window.fixtureCard;
+    card._draft = saved.draft; card._activeZone = saved.activeZone; card._view = saved.view;
+    card._afterDraftChange(); card._applyView();
+  }, baseline);
+  evidence.checks.push("Clear activated by keyboard cancels a held native room tap or map-to-list drag and preserves whole-floor intent");
+  log(evidence.checks.at(-1));
+}
+
+async function verifyResetCancelsZoneGesture() {
+  const baseline = await page.evaluate(() => {
+    const card = window.fixtureCard;
+    const saved = { draft: structuredClone(card._draft), activeZone: card._activeZone, view: { ...card._view } };
+    const zone = card._draft.find((item) => item.task.target_type === "zone");
+    if (!zone) throw new Error("Expected a draft zone for the reset regression");
+    card._activeZone = zone.id;
+    card._view = { x: card._geometry.width / 4, y: card._geometry.height / 4, scale: 2 };
+    card._applyView();
+    return saved;
+  });
+  await page.locator("#reset-view").focus();
+  const start = await page.locator(".zone-shape").evaluate((shape) => {
+    const rect = shape.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(start.x, start.y); await page.mouse.down();
+  await page.mouse.move(start.x + 10, start.y + 6, { steps: 3 });
+  assert.equal(await page.evaluate(() => Boolean(window.fixtureCard._zonePreview)), true);
+  await page.keyboard.press("Enter");
+  await page.mouse.move(start.x + 10, start.y + 6); await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => ({
+    pointers: window.fixtureCard._pointers.size, gesture: window.fixtureCard._gesture ?? null,
+    preview: window.fixtureCard._zonePreview ?? null, scale: window.fixtureCard._view.scale,
+    zones: window.fixtureCard._draft.filter((item) => item.task.target_type === "zone").map((item) => item.task.zone),
+  })), {
+    pointers: 0, gesture: null, preview: null, scale: 1,
+    zones: baseline.draft.filter((item) => item.task.target_type === "zone").map((item) => item.task.zone),
+  });
+  await page.evaluate((saved) => {
+    const card = window.fixtureCard;
+    card._draft = saved.draft; card._activeZone = saved.activeZone; card._view = saved.view;
+    card._afterDraftChange(); card._applyView();
+  }, baseline);
+  evidence.checks.push("Reset view cancels an uncommitted zone drag before changing the coordinate frame");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySuctionFallback() {
   const levels = await page.evaluate(() => {
     const previous = [...window.fixtureRobot.suction_levels];
@@ -650,6 +731,8 @@ async function main() {
   await verifyStableZoneNames();
   await verifyDraftRebuildCancelsDrag();
   await verifyZonePreviewRollback();
+  await verifyClearCancelsRoomGestures();
+  await verifyResetCancelsZoneGesture();
   await verifySuctionFallback();
   await verifyAcceptedZoneHandoff();
   await verifyQueueCancellationScope();

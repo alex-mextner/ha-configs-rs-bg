@@ -1347,3 +1347,22 @@ test("a preparation response for another exact URL cannot enable installation", 
   assert.equal(panel.calls.length, 1);
   assert.match(panel._els.message.textContent, /Данные пакета изменились/);
 });
+
+for (const dragging of [false, true]) {
+  test("Clear discards a held room " + (dragging ? "drag" : "tap") + " before whole-floor launch", () => {
+    const card = mapController();
+    card._draft = [entry(2)];
+    card._dropIndex = () => 0;
+    const start = clientForRoom(card, 1);
+    const end = dragging ? { x: start.x + 30, y: start.y + 60 } : start;
+    card._mapDown(event(1, start.x, start.y));
+    if (dragging) card._mapMove(event(1, end.x, end.y));
+    card._clearDraft();
+    assert.equal(card._draft.length, 0);
+    card._mapUp(event(1, end.x, end.y));
+    assert.equal(card._draft.length, 0);
+    assert.equal(card._pointers.size, 0);
+    assert.equal(card._gesture, undefined);
+    assert.equal(model.launchTasks(card._robot(), "vacuum_only", card._draft)[0].target_type, "all");
+  });
+}

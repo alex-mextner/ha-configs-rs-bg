@@ -216,6 +216,7 @@ export class VacuumControlCard extends HTMLElement {
     this._els.suction.addEventListener("change", () => { this._suction = this._els.suction.value; });
     this._els["add-zone"].addEventListener("click", () => this._addZone());
     this._els["reset-view"].addEventListener("click", () => {
+      this._cancelGestures();
       this._view = { x: 0, y: 0, scale: 1 }; this._applyView();
     });
     this._els["retry-map"].addEventListener("click", () => {
@@ -736,6 +737,7 @@ export class VacuumControlCard extends HTMLElement {
 
   _clearDraft() {
     if (this._busy) return;
+    this._cancelGestures();
     this._draft = [];
     this._activeZone = undefined;
     this._afterDraftChange();
