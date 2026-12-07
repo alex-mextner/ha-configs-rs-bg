@@ -33,6 +33,9 @@ from pathlib import Path
 from test_mux_callbacks import ANCHOR, access_units, checked
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/host"))
+from ha_host_airplay_intent import airplay_open_parameters  # noqa: E402
+
 SCREEN = (640, 360)
 FRAME_BYTES = SCREEN[0] * SCREEN[1] * 3
 COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
@@ -217,6 +220,7 @@ class KodiHost(http.server.ThreadingHTTPServer):
         self.relay_port = relay_port
         self.actions: list[str] = []
         self.url = ""
+        self.player_open_file_hash = ""
         self.started_at = 0.0
         self.opened = threading.Event()
         self.failure = ""
@@ -241,10 +245,14 @@ class KodiHost(http.server.ThreadingHTTPServer):
             ):
                 message = "Unexpected CI relay URL"
                 raise ValueError(message)
+            parameters = airplay_open_parameters(str(action["session_id"]), url)
+            self.player_open_file_hash = hashlib.sha256(
+                parameters["item"]["file"].encode()
+            ).hexdigest()
             self.url = url
             self.started_at = time.monotonic()
             try:
-                self.rpc.call("Player.Open", {"item": {"file": url}})
+                self.rpc.call("Player.Open", parameters)
             finally:
                 self.opened.set()
             return "pending"
@@ -663,7 +671,8 @@ class KodiNativeTests(unittest.TestCase):
         wrapper.chmod(0o700)
         runtime = self.folder / "runtime"
         runtime.mkdir(mode=0o700)
-        self.relay_port = free_port()
+        # The real host helper admits only this exact isolated loopback origin.
+        self.relay_port = 8798
         self.host = KodiHost(self.rpc, self.relay_port)
         threading.Thread(target=self.host.serve_forever, daemon=True).start()
         config = self.folder / "private.json"
@@ -998,6 +1007,8 @@ class KodiNativeTests(unittest.TestCase):
             "last_observation": self.last_observation,
             "host_failure": host.failure if host else "",
             "host_actions": host.actions if host else [],
+            "playback_mode": "realtime_playlist",
+            "player_open_file_hash": host.player_open_file_hash if host else "",
             "failed_transport": self.failure_transport,
         }
         if self.last_frame:
@@ -1038,8 +1049,8 @@ class KodiNativeTests(unittest.TestCase):
 
     def test_single_idr_is_rendered_within_live_proof_deadline(self) -> None:
         """A static silent mirror must show actual pixels before any later AU or EOF."""
-        # Kodi 21 is launched with its own unchanged demux/decode defaults. The test
-        # source contains one IDR and no later delta frame, audio packet or EOF that
+        # Player.Open uses the real host helper and relay per-input live metadata.
+        # The source contains one IDR and no later delta frame, audio packet or EOF that
         # could make a buffered PES/decoder appear live only after source completion.
         fixture = single_idr(self.folder)
         self.stage = "live-media"
@@ -1092,6 +1103,8 @@ class KodiNativeTests(unittest.TestCase):
         record = {
             "schema": 1,
             "scenario": "single_idr_silent_live",
+            "playback_mode": "realtime_playlist",
+            "player_open_file_hash": self.host.player_open_file_hash,
             "source_access_units": 1,
             "source_alive": True,
             "source_eof": False,
