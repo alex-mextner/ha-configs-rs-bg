@@ -1086,3 +1086,37 @@ test("an unbound compact card never claims a legacy unresolved queue result", ()
     assert.equal(card._els["active-section"].hidden, true);
   }
 });
+
+for (const change of ["remove", "rename"]) {
+  test("draft row " + change + " cancels a captured list drag before rebuilding", () => {
+    withDocument(() => {
+      const card = controller();
+      card._draft = [{ ...entry(1), id: 11 }, { ...entry(2), id: 12 }, { ...entry(1), id: 13 }];
+      card._els.count = element(); card._els["draft-note"] = element();
+      card._updateDraft = Card.prototype._updateDraft;
+      card._autoScroll = () => {};
+      card._updateDraft();
+      const handle = card._els.draft.children[0].children[0];
+      let captured = false, releases = 0;
+      handle.setPointerCapture = () => { captured = true; };
+      handle.hasPointerCapture = () => captured;
+      handle.releasePointerCapture = () => { captured = false; releases += 1; };
+      card._listDown(event(7, 200, 100), 11, handle);
+      card._listMove(event(7, 200, 170));
+      assert.equal(captured, true);
+      assert.equal(card._els["drag-label"].hidden, false);
+      if (change === "remove") card._els.draft.children[1].children[3].listeners.click();
+      else {
+        card._robots[0].rooms[0].name = "Новое имя комнаты";
+        card._updateDraft();
+      }
+      const expected = change === "remove" ? [11, 13] : [11, 12, 13];
+      assert.equal(card._listDrag, undefined);
+      assert.equal(captured, false);
+      assert.equal(releases, 1);
+      assert.equal(card._els["drag-label"].hidden, true);
+      card._listUp(event(7, 200, 220));
+      assert.deepEqual(card._draft.map((item) => item.id), expected);
+    });
+  });
+}

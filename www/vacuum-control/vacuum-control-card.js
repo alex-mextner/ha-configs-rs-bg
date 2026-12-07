@@ -650,6 +650,7 @@ export class VacuumControlCard extends HTMLElement {
     const robot = this._robot();
     const signature = JSON.stringify([this._draft, mapIdentity(robot), robot?.rooms]);
     if (signature !== this._draftSignature) {
+      if (this._listDrag) this._cancelGestures();
       this._draftSignature = signature;
       this._els.draft.replaceChildren(...this._draft.map((entry, index) => this._draftRow(entry, index)));
     }

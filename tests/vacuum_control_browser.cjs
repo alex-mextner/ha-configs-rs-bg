@@ -230,6 +230,49 @@ async function verifyStableZoneNames() {
 }
 
 
+
+async function verifyDraftRebuildCancelsDrag() {
+  for (const change of ["remove", "rename"]) {
+    const before = await draftIds();
+    await page.evaluate(() => {
+      window.rowRebuildDraft = structuredClone(window.fixtureCard._draft);
+      window.rowRebuildRoomName = window.fixtureRobot.rooms[0].name;
+    });
+    const handle = page.locator(".draft .handle").first();
+    await handle.scrollIntoViewIfNeeded();
+    const bounds = await handle.boundingBox();
+    assert.ok(bounds);
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width / 2 + 12, bounds.y + bounds.height / 2 + 20);
+    assert.equal(await page.locator("#drag-label").isVisible(), true);
+    if (change === "remove") {
+      await page.locator(".draft .remove").nth(1).evaluate((button) => button.click());
+    } else {
+      await page.evaluate(() => {
+        window.fixtureRobot.rooms[0].name = "Комната обновлена";
+        window.fixtureCard.hass = window.fixtureHass;
+      });
+    }
+    assert.equal(await page.evaluate(() => window.fixtureCard._listDrag === undefined), true);
+    assert.equal(await page.locator("#drag-label").isVisible(), false);
+    const text = await page.locator(".draft .step-copy").nth(change === "remove" ? 1 : 2).boundingBox();
+    assert.ok(text);
+    await page.mouse.move(text.x + text.width / 2, text.y + text.height / 2);
+    await page.mouse.up();
+    assert.deepEqual(await draftIds(), change === "remove" ? before.filter((_entry, index) => index !== 1) : before);
+    await page.evaluate(() => {
+      window.fixtureCard._draft = window.rowRebuildDraft;
+      window.fixtureRobot.rooms[0].name = window.rowRebuildRoomName;
+      window.fixtureCard._afterDraftChange();
+      window.fixtureCard.hass = window.fixtureHass;
+    });
+  }
+  await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
+  evidence.checks.push("Removing a row or updating HA room names cancels captured list drags before row replacement");
+  log(evidence.checks.at(-1));
+}
+
 async function verifyZonePreviewRollback() {
   const zone = page.locator(".zone-shape").last();
   const coordinates = () => zone.evaluate((element) => {
@@ -494,6 +537,7 @@ async function main() {
   await verifyOrder(cdp);
   await verifyKeyboardZone();
   await verifyStableZoneNames();
+  await verifyDraftRebuildCancelsDrag();
   await verifyZonePreviewRollback();
   await verifySuctionFallback();
   await verifyQueueCancellationScope();
