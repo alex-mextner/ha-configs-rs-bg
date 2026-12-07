@@ -251,6 +251,43 @@ async function verifySuctionFallback() {
   log(evidence.checks.at(-1));
 }
 
+
+async function verifyQueueCancellationScope() {
+  await page.evaluate(() => {
+    const sensor = window.fixtureHass.states["sensor.vacuum_voice"];
+    window.queueCancellationBaseline = sensor.attributes;
+    window.queueCancellationService = window.fixtureHass.callWS;
+    window.queueCancellationCalls = [];
+    sensor.attributes = {
+      ...sensor.attributes, queue_status: "running", queue_robot_entity_id: "vacuum.first",
+      queue: ["vacuum.first", "vacuum.fixture", "vacuum.third"].map((robot_entity_id) => ({
+        robot_entity_id, target_type: "all", cleaning_mode: "vacuum_only",
+      })),
+    };
+    window.fixtureHass.callWS = async (request) => {
+      window.queueCancellationCalls.push(structuredClone(request));
+      return { response: { ok: true, message: "Общая очередь отменена." } };
+    };
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  await page.locator("#queue-state").click();
+  assert.equal(await page.locator("#active li").count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Отменить всю очередь", exact: true }).isVisible(), true);
+  assert.match(await page.locator("#cancel-note").textContent(), /все.*пылесосов/i);
+  await page.getByRole("button", { name: "Отменить всю очередь", exact: true }).click();
+  await page.waitForFunction(() => window.queueCancellationCalls.length === 1 && !window.fixtureCard._busy);
+  const calls = await page.evaluate(() => window.queueCancellationCalls);
+  assert.equal(calls[0].service, "cancel");
+  assert.deepEqual(calls[0].service_data, { robot_entity_id: "vacuum.fixture" });
+  await page.evaluate(() => {
+    window.fixtureHass.states["sensor.vacuum_voice"].attributes = window.queueCancellationBaseline;
+    window.fixtureHass.callWS = window.queueCancellationService;
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  evidence.checks.push("A waiting card visibly discloses whole-queue cancellation and keeps the fixed robot guard");
+  log(evidence.checks.at(-1));
+}
+
 async function verifyTerminalQueueResults() {
   await page.evaluate(() => {
     Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
@@ -403,6 +440,7 @@ async function main() {
   await verifyKeyboardZone();
   await verifyStableZoneNames();
   await verifySuctionFallback();
+  await verifyQueueCancellationScope();
   await verifyTerminalQueueResults();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();

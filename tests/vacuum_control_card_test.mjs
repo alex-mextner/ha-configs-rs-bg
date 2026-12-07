@@ -935,3 +935,26 @@ test("stub configuration stays unbound while the supported catalog is unavailabl
     assert.deepEqual(Card.getStubConfig(hass), { type: "custom:vacuum-control-card" });
   }
 });
+
+test("a waiting card discloses whole-queue cancellation while preserving its fixed robot guard", async () => {
+  const card = controller();
+  for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+  const task = { target_type: "all", cleaning_mode: "vacuum_only" };
+  card._sensor = { attributes: {
+    queue: ["vacuum.first", robot.entity_id, "vacuum.third"].map((robot_entity_id) => ({ ...task, robot_entity_id })),
+    queue_robot_entity_id: "vacuum.first", queue_status: "running",
+  } };
+  withDocument(() => card._updateActiveQueue());
+  assert.equal(card._els.active.children.length, 1);
+  assert.equal(card._els.cancel.textContent, "Отменить всю очередь");
+  assert.match(card._els["cancel-note"].textContent, /все.*пылесосов/i);
+  assert.match(card._els["cancel-note"].textContent, /Текущая уборка продолжится/);
+  const requests = [];
+  card._hass.callWS = async (request) => {
+    requests.push(structuredClone(request));
+    return { response: { ok: true } };
+  };
+  await card._cancel();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id });
+});
