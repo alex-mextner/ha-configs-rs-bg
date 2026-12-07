@@ -169,6 +169,7 @@ async def _read_archive(response: Any) -> tuple[int, str]:
 async def fetch_package(url: str, lang_id: str) -> dict[str, Any]:
     """Fetch an explicitly selected public archive under one total deadline."""
     import aiohttp  # noqa: PLC0415 - HA owns this runtime dependency.
+    from yarl import URL  # noqa: PLC0415 - aiohttp uses this public URL type.
 
     host, filename = _package_url(url)
     language = _language(lang_id)
@@ -189,7 +190,7 @@ async def fetch_package(url: str, lang_id: str) -> dict[str, Any]:
                 timeout=aiohttp.ClientTimeout(total=FETCH_TIMEOUT),
             ) as client,
             client.get(
-                url,
+                URL(url, encoded=True).with_host(host),
                 allow_redirects=False,
                 headers={
                     "Accept-Encoding": "identity",

@@ -18,6 +18,7 @@ load_modules = run_path(str(Path(__file__).with_name("test_vacuum_voice_engine.p
     "load_modules"
 ]
 HA_AVAILABLE = importlib.util.find_spec("homeassistant") is not None
+AIOHTTP_AVAILABLE = importlib.util.find_spec("aiohttp") is not None
 
 
 class PackageTests(unittest.IsolatedAsyncioTestCase):
@@ -68,6 +69,50 @@ class PackageTests(unittest.IsolatedAsyncioTestCase):
         for value in (1, "", 'RU"', "RU\n", "R" * 33):
             with self.subTest(value=value), self.assertRaises(self.error):
                 self.module._language(value)
+
+    @unittest.skipUnless(
+        AIOHTTP_AVAILABLE, "Actual aiohttp is provided by the native runtime"
+    )
+    async def test_signed_request_preserves_escaped_path_and_query(self) -> None:
+        import aiohttp  # noqa: PLC0415 - optional actual request boundary.
+
+        class RequestCapturedError(Exception):
+            """Stop after actual request construction, before a network connection."""
+
+        captured = []
+        real_session = aiohttp.ClientSession
+
+        def request_factory(*args: Any, **kwargs: Any) -> Any:
+            request = aiohttp.ClientRequest(*args, **kwargs)
+            captured.append((request.url.host, request.url.raw_path_qs))
+            raise RequestCapturedError
+
+        def session_factory(**kwargs: Any) -> Any:
+            return real_session(request_class=request_factory, **kwargs)
+
+        paths = (
+            "/voices/%76oice%2Fru.tar.gz?token=one%2Ftwo%3D&download=a%2Bb%20c&empty=",
+            "/voices/%7evoice.tar.gz?sig=a%2fb%2bc%3d&x=%25&x=two",
+        )
+        for path in paths:
+            with (
+                self.subTest(path=path),
+                patch.object(
+                    self.module, "_public_addresses", AsyncMock(return_value=[])
+                ),
+                patch.object(aiohttp, "ClientSession", side_effect=session_factory),
+                patch.object(
+                    aiohttp.TCPConnector,
+                    "_create_connection",
+                    AsyncMock(
+                        side_effect=AssertionError("Unexpected network connection")
+                    ),
+                ) as connection,
+                self.assertRaises(RequestCapturedError),
+            ):
+                await self.module.fetch_package(f"https://EXAMPLE.ORG{path}", "RU")
+            connection.assert_not_awaited()
+            self.assertEqual(captured[-1], ("example.org", path))
 
     async def test_streamed_checksum_and_size_are_derived_from_exact_bytes(
         self,
