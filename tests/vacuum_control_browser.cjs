@@ -321,6 +321,83 @@ async function verifyZonePreviewRollback() {
   log(evidence.checks.at(-1));
 }
 
+
+function engineFixture(name) {
+  const contents = fs.readFileSync(path.join(root, "tests/fixtures", name));
+  evidence.engineFixtures ??= {};
+  evidence.engineFixtures[name] = crypto.createHash("sha256").update(contents).digest("hex");
+  return JSON.parse(contents);
+}
+
+async function verifyAcceptedZoneHandoff() {
+  const fixture = engineFixture("vacuum_zone_queue.json");
+  await page.evaluate((data) => {
+    const card = window.fixtureCard;
+    const sensor = window.fixtureHass.states["sensor.vacuum_voice"];
+    window.zoneHandoffBaseline = {
+      attributes: sensor.attributes, service: window.fixtureHass.callWS,
+      draft: card._draft, activeZone: card._activeZone, view: { ...card._view },
+    };
+    window.zoneHandoffCalls = [];
+    card._draft = data.accepted_response.plan.map((task) => ({
+      id: task.zone_id, label: task.zone_name,
+      task: { robot_entity_id: task.robot_entity_id, target_type: "zone",
+        expected_map_id: task.map_id, zone: structuredClone(task.zone) },
+    }));
+    card._activeZone = undefined;
+    card._view = { x: 0, y: 0, scale: 1 };
+    card._afterDraftChange(); card._applyView();
+    window.fixtureHass.callWS = async (request) => {
+      window.zoneHandoffCalls.push(structuredClone(request));
+      if (request.service_data.dry_run) return { response: { ok: true } };
+      sensor.attributes = { ...sensor.attributes, ...structuredClone(data.accepted_snapshot) };
+      card.hass = window.fixtureHass;
+      window.zoneHandoffBeforeClear = {
+        drafts: card._draft.length,
+        shapes: card.shadowRoot.querySelectorAll("#zone-layer rect").length,
+        activeShapes: card.shadowRoot.querySelectorAll(".active-zone-shape").length,
+      };
+      return { response: structuredClone(data.accepted_response) };
+    };
+  }, fixture);
+  await page.getByRole("button", { name: "Сухая", exact: true }).click();
+  await page.waitForFunction(() => window.zoneHandoffCalls.length === 2 && !window.fixtureCard._busy);
+  const calls = await page.evaluate(() => window.zoneHandoffCalls);
+  assert.deepEqual(calls.map((call) => call.service_data.dry_run), [true, false]);
+  const sent = calls[1].service_data.tasks;
+  assert.deepEqual(sent.map((task) => [task.zone_id, task.zone_name, task.zone, task.expected_map_id]),
+    fixture.accepted_response.plan.map((task) => [task.zone_id, task.zone_name, task.zone, task.map_id]));
+  assert.deepEqual(await page.evaluate(() => window.zoneHandoffBeforeClear), {
+    drafts: 2, shapes: 2, activeShapes: 0,
+  });
+  assert.equal(await page.locator(".zone-shape").count(), 0);
+  assert.equal(await page.locator(".active-zone-shape").count(), 2);
+  assert.deepEqual(await page.locator("#active li").allTextContents(), [
+    "Зона 2 · Сухая уборка", "Зона 3 · Сухая уборка",
+  ]);
+  assert.deepEqual(await page.locator("#zone-layer .zone-label").allTextContents(), ["Зона 2", "Зона 3"]);
+  assert.equal(await page.locator(".active-zone-shape[tabindex], #zone-layer .zone-handle").count(), 0);
+  await page.locator("#map-frame").scrollIntoViewIfNeeded();
+  await screenshot("mobile-active-zones.png");
+  await page.evaluate((snapshot) => {
+    Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, snapshot);
+    window.fixtureCard.hass = window.fixtureHass;
+  }, fixture.after_first_step_snapshot);
+  assert.equal(await page.locator(".active-zone-shape").count(), 1);
+  assert.equal(await page.locator(".active-zone-shape").getAttribute("data-active-zone-id"), "3");
+  assert.deepEqual(await page.locator("#active li").allTextContents(), ["Зона 3 · Сухая уборка"]);
+  await page.evaluate(() => {
+    const card = window.fixtureCard, baseline = window.zoneHandoffBaseline;
+    window.fixtureHass.states["sensor.vacuum_voice"].attributes = baseline.attributes;
+    window.fixtureHass.callWS = baseline.service;
+    card._draft = baseline.draft; card._activeZone = baseline.activeZone; card._view = baseline.view;
+    card.hass = window.fixtureHass;
+    card._afterDraftChange(); card._applyView(); card._message("");
+  });
+  evidence.checks.push("Engine-produced synthetic zone snapshots preserve labels, identities and map overlays through launch and advancement");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySuctionFallback() {
   const levels = await page.evaluate(() => {
     const previous = [...window.fixtureRobot.suction_levels];
@@ -543,6 +620,7 @@ async function main() {
   await verifyDraftRebuildCancelsDrag();
   await verifyZonePreviewRollback();
   await verifySuctionFallback();
+  await verifyAcceptedZoneHandoff();
   await verifyQueueCancellationScope();
   await verifyTerminalQueueResults();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);

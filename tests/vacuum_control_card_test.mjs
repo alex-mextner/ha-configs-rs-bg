@@ -152,7 +152,7 @@ test("map coordinates account for letterboxing and zones round-trip through real
   assert.deepEqual(model.zoneToVacuum(model.zoneToMap(zone, calibration), calibration), zone);
 });
 
-async function loadClasses() {
+async function loadClasses(instance = "") {
   const previous = ["HTMLElement", "customElements", "window"].map((key) =>
     [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
   Object.assign(globalThis, {
@@ -166,7 +166,7 @@ async function loadClasses() {
       .replace(/from "\.\/vacuum-control-model\.js(?:\?[^"]*)?"/, "from " + JSON.stringify(asModule(source)))
       .replace(/from "\.\/vacuum-map-geometry\.js(?:\?[^"]*)?"/, "from " + JSON.stringify(asModule(geometrySource)))
       .replace(/import "\.\/vacuum-control-settings\.js(?:\?[^"]*)?";/, "");
-    return { ...(await import(asModule(cardSource))), ...settings };
+    return { ...(await import(asModule(cardSource) + instance)), ...settings };
   } finally {
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -810,7 +810,7 @@ test("zone map, plan and accessible labels stay identical when rooms and zones a
       Card.prototype._renderZones.call(card);
       for (const group of card._els["zone-layer"].children) {
         const [shape, label] = group.children;
-        const id = Number(shape.attributes["data-zone-id"]);
+        const id = shape.attributes["data-zone-id"];
         const entry = card._draft.find((item) => item.id === id);
         const row = card._draftRow(entry, card._draft.indexOf(entry));
         assert.equal(label.textContent, expected.get(id));
@@ -1193,4 +1193,102 @@ test("zone launch rejects missing, invalid or duplicate display identities", () 
     { ...valid, label: "x".repeat(81) }, { ...valid, label: "bad\nname" },
   ]) assert.throws(() => model.launchTasks(robot, "vacuum_only", [invalid]), /зон/i);
   assert.throws(() => model.launchTasks(robot, "vacuum_only", [valid, { ...valid }]), /зон/i);
+});
+
+test("actual Engine zone snapshots retain read-only map and active-list identities through advancement", async () => {
+  const fixture = JSON.parse(await readFile(new URL("fixtures/vacuum_zone_queue.json", import.meta.url), "utf8"));
+  withDocument(() => {
+    const card = mapController();
+    card._robots[0].map_id = fixture.accepted_response.plan[0].map_id;
+    card._syncContext();
+    card._geometry = geometry;
+    card._calibration = geometryModule.calibrationFromGeometry(geometry);
+    card._renderZones = Card.prototype._renderZones;
+    card._renderSelection = Card.prototype._renderSelection;
+    for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+    card._draft = fixture.accepted_response.plan.map((task) => ({
+      id: task.zone_id, label: task.zone_name,
+      task: model.draftTarget(card._robot(), "zone", task.zone[0]),
+    }));
+    const sent = model.launchTasks(card._robot(), "vacuum_only", card._draft);
+    const tasks = fixture.accepted_snapshot.queue;
+    assert.deepEqual(sent.map((task) => [task.zone_id, task.zone_name, task.zone, task.expected_map_id]),
+      tasks.map((task) => [task.zone_id, task.zone_name, task.zone, task.map_id]));
+    card._sensor = { attributes: structuredClone(fixture.accepted_snapshot) };
+    card._updateActiveQueue();
+    assert.deepEqual(card._els.active.children.map((row) => row.textContent), [
+      "Зона 2 · Сухая уборка", "Зона 3 · Сухая уборка",
+    ]);
+    assert.equal(card._els["zone-layer"].children.length, 2, "Handoff must not duplicate still-visible draft zones");
+    card._draft = [];
+    card._renderSelection();
+    const groups = card._els["zone-layer"].children;
+    assert.deepEqual(groups.map((group) => group.children[1].textContent), ["Зона 2", "Зона 3"]);
+    assert.deepEqual(groups.map((group) => group.children[0].attributes["data-active-zone-id"]), ["2", "3"]);
+    for (const group of groups) {
+      assert.equal(group.children[0].attributes.tabindex, undefined);
+      assert.equal(group.children[0].attributes.role, "img");
+      assert.equal(group.children[0].listeners.pointerdown, undefined);
+      assert.equal(group.children.length, 2, "Active zones have no editing handles");
+    }
+    card._sensor.attributes = structuredClone(fixture.after_first_step_snapshot);
+    card._updateActiveQueue();
+    assert.deepEqual(card._els["zone-layer"].children.map((group) => group.children[1].textContent), ["Зона 3"]);
+    assert.deepEqual(card._els.active.children.map((row) => row.dataset.zoneId), ["3"]);
+    assert.equal(card._displayedQueueId, fixture.accepted_response.accepted_queue_id);
+    card._sensor.attributes.queue = [{ ...tasks[1], map_id: "another-map" }];
+    card._updateActiveQueue();
+    assert.equal(card._els["zone-layer"].children.length, 0);
+    card._sensor.attributes.queue = [{ ...tasks[1], robot_entity_id: "vacuum.other" }];
+    card._updateActiveQueue();
+    assert.equal(card._els["zone-layer"].children.length, 0);
+    card._sensor.attributes.queue = [tasks[1]];
+    card._sensor.attributes.queue_status = "cancelled";
+    card._updateActiveQueue();
+    assert.equal(card._els["zone-layer"].children.length, 0);
+  });
+});
+
+test("new draft zones avoid identities and names already visible in the active queue", () => {
+  const card = mapController();
+  card._addZone();
+  const first = card._draft[0];
+  const nextId = String(first.id);
+  card._sensor = { attributes: { queue_status: "running", queue: [{
+    robot_entity_id: robot.entity_id, target_type: "zone", map_id: robot.map_id,
+    zone: first.task.zone, zone_id: nextId, zone_name: "Зона 2",
+  }] } };
+  card._draft = [];
+  card._addZone();
+  assert.notEqual(String(card._draft[0].id), nextId);
+  assert.equal(card._draft[0].label, "Зона 3");
+});
+
+test("zone identities stay stable during editing and differ across cards and module reload", async () => {
+  const { VacuumControlCard: ReloadedCard } = await loadClasses("#zone-identity-reload");
+  const cards = [mapController(), mapController(), mapController()];
+  Object.setPrototypeOf(cards[2], ReloadedCard.prototype);
+  for (const card of cards) card._addZone();
+  const ids = cards.map((card) => card._draft[0].id);
+  for (const id of ids) assert.match(id, /^zone-[0-9a-f]{32}$/);
+  assert.equal(new Set(ids).size, cards.length);
+  const card = cards[0];
+  const stored = structuredClone(card._draft[0].task.zone);
+  card._zoneKey({ key: "ArrowRight", preventDefault() {} }, ids[0]);
+  assert.equal(card._draft[0].id, ids[0]);
+  assert.notDeepEqual(card._draft[0].task.zone, stored);
+});
+
+test("active zone handoff deduplicates by identity independently of display names", () => {
+  const card = mapController();
+  card._addZone();
+  const draft = card._draft[0];
+  card._sensor = { attributes: { queue_status: "starting", queue: [{
+    robot_entity_id: robot.entity_id, target_type: "zone", map_id: robot.map_id,
+    zone: draft.task.zone, zone_id: draft.id, zone_name: "Сохранённое название",
+  }] } };
+  assert.equal(card._visibleZones().length, 1);
+  card._sensor.attributes.queue[0].zone_id = "different-zone";
+  card._sensor.attributes.queue[0].zone_name = draft.label;
+  assert.equal(card._visibleZones().length, 2, "Equal names never collapse different zone identities");
 });

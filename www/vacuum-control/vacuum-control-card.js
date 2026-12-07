@@ -50,6 +50,11 @@ function button(text, action, className = "") {
 function point(event) { return { x: event.clientX, y: event.clientY }; }
 function closeEnough(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) < 8; }
 
+function newZoneId() {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return "zone-" + Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
 export class VacuumControlCard extends HTMLElement {
   constructor() {
     super();
@@ -136,6 +141,7 @@ export class VacuumControlCard extends HTMLElement {
       ".room-shape[data-selected=true]{fill:#168c9e66;stroke:var(--primary-color,#168c9e);stroke-width:2}",
       ".map-label{font-weight:550;fill:var(--primary-text-color,#19232f);paint-order:stroke;stroke:var(--card-background-color,#fff);stroke-width:2px;vector-effect:non-scaling-stroke;stroke-linejoin:round;pointer-events:none;text-anchor:middle;dominant-baseline:middle}",
       ".zone-shape{fill:#e7a43430;stroke:#d28a0c;stroke-width:2;stroke-dasharray:5 3;vector-effect:non-scaling-stroke;cursor:move}",
+      ".active-zone-shape{fill:#168c9e1a;stroke:var(--primary-color,#168c9e);stroke-width:2;stroke-dasharray:3 3;vector-effect:non-scaling-stroke;pointer-events:none}",
       ".zone-handle{fill:var(--card-background-color,#fff);stroke:#c47f0b;stroke-width:2;vector-effect:non-scaling-stroke;cursor:nwse-resize}",
       ".zone-label{fill:var(--primary-text-color,#19232f);font-weight:600;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#fff);stroke-width:3px;text-anchor:middle}",
       ".map-note{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:.88rem;line-height:1.5}",
@@ -466,9 +472,30 @@ export class VacuumControlCard extends HTMLElement {
     this._els["label-layer"].replaceChildren(...labels);
   }
 
+  _queuedZones() {
+    const { queue, status } = this._queueSnapshot();
+    if (TERMINAL_QUEUE_STATES.has(status)) return [];
+    const robot = this._robot();
+    return queue.filter((task) => task.target_type === "zone" &&
+      typeof task.zone_id === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(task.zone_id) &&
+      typeof task.zone_name === "string" && task.zone_name.trim() &&
+      targetIsFresh({ ...task, expected_map_id: task.map_id }, robot)).map((task) => ({
+      id: task.zone_id, label: task.zone_name, readonly: true,
+      task: { ...task, expected_map_id: task.map_id },
+    }));
+  }
+
+  _visibleZones() {
+    if (!this._calibration) return [];
+    const draft = this._draft.filter((entry) => entry.task.target_type === "zone" &&
+      targetIsFresh(entry.task, this._robot()));
+    const queued = this._queuedZones().filter((active) => !draft.some((entry) =>
+      String(entry.id) === active.id));
+    return [...queued, ...draft];
+  }
+
   _zoneLabelBounds({ rect, fit, pixelScale }) {
-    return this._draft.filter((entry) => entry.task.target_type === "zone" &&
-      targetIsFresh(entry.task, this._robot()) && this._calibration).map((entry) => {
+    return this._visibleZones().map((entry) => {
       const zone = this._zonePreview?.id === entry.id ? this._zonePreview.zone :
         zoneToMap(entry.task.zone[0], this._calibration);
       const x = ((zone[0] + zone[2]) / 2 - this._view.x) * pixelScale + fit.left - rect.left;
@@ -533,32 +560,38 @@ export class VacuumControlCard extends HTMLElement {
     const pixelScale = fit.width / this._geometry.width * this._view.scale;
     if (!Number.isFinite(pixelScale) || pixelScale <= 0) return;
     const nodes = [];
-    this._draft.forEach((entry) => {
-      if (entry.task.target_type !== "zone" || !targetIsFresh(entry.task, this._robot())) return;
+    this._visibleZones().forEach((entry) => {
       const zone = this._zonePreview?.id === entry.id ? this._zonePreview.zone :
         zoneToMap(entry.task.zone[0], this._calibration);
       const [x0, y0, x1, y1] = zone;
       const group = svgNode("g");
-      const shape = svgNode("rect", {
-        x: x0, y: y0, width: x1 - x0, height: y1 - y0,
+      const controls = entry.readonly ? {
+        class: "active-zone-shape", "data-active-zone-id": entry.id,
+        role: "img", "aria-label": entry.label + ". В текущем плане.",
+      } : {
         class: "zone-shape", "data-zone-id": entry.id,
         tabindex: "0", role: "button", "aria-pressed": this._activeZone === entry.id,
         "aria-label": entry.label + ". Стрелки — перемещение, Shift и стрелки — размер.",
+      };
+      const shape = svgNode("rect", {
+        x: x0, y: y0, width: x1 - x0, height: y1 - y0, ...controls,
       });
-      shape.addEventListener("click", (event) => {
-        if (event.detail === 0) this._selectZone(entry.id);
-      });
-      shape.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault(); this._selectZone(entry.id);
-        } else this._zoneKey(event, entry.id);
-      });
+      if (!entry.readonly) {
+        shape.addEventListener("click", (event) => {
+          if (event.detail === 0) this._selectZone(entry.id);
+        });
+        shape.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault(); this._selectZone(entry.id);
+          } else this._zoneKey(event, entry.id);
+        });
+      }
       group.append(shape);
       const label = svgNode("text", {
         x: (x0 + x1) / 2, y: y0 + 18 / pixelScale, class: "zone-label", "font-size": 11 / pixelScale,
       });
       label.textContent = entry.label; group.append(label);
-      if (this._activeZone === entry.id) {
+      if (!entry.readonly && this._activeZone === entry.id) {
         [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].forEach(([x, y], corner) => {
           group.append(svgNode("circle", {
             cx: x, cy: y, r: 7 / pixelScale, class: "zone-handle",
@@ -625,9 +658,15 @@ export class VacuumControlCard extends HTMLElement {
       const x = Math.max(0, Math.min(width - w, this._view.x + width / this._view.scale / 2 - w / 2));
       const y = Math.max(0, Math.min(height - h, this._view.y + height / this._view.scale / 2 - h / 2));
       const zone = zoneToVacuum([x, y, x + w, y + h], this._calibration);
-      const zoneNumber = (this._zoneSequence ?? 0) + 1;
+      const occupied = [...this._draft, ...this._queuedZones()];
+      const names = new Set(occupied.map((entry) => entry.label));
+      const ids = new Set(occupied.map((entry) => String(entry.id)));
+      let zoneNumber = (this._zoneSequence ?? 0) + 1;
+      while (names.has("Зона " + zoneNumber)) zoneNumber += 1;
+      let id = newZoneId();
+      while (ids.has(id)) id = newZoneId();
       const entry = {
-        id: ++entrySequence,
+        id,
         label: "Зона " + zoneNumber,
         task: draftTarget(this._robot(), "zone", zone),
       };
@@ -821,14 +860,19 @@ export class VacuumControlCard extends HTMLElement {
     const waiting = canCancel && owner !== this._selected;
     this._els["queue-state"].textContent = waiting ? "Ожидает своей очереди" :
       attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
-    const signature = JSON.stringify(tasks);
+    const signature = JSON.stringify([status, tasks]);
     if (signature === this._queueSignature) return;
     this._queueSignature = signature;
     this._els.active.replaceChildren(...tasks.map((task) => {
-      const label = task.label || (task.target_type === "all" ? "Весь этаж" :
+      const zoneName = task.target_type === "zone" && typeof task.zone_name === "string" ? task.zone_name : "";
+      const label = zoneName || task.label || (task.target_type === "all" ? "Весь этаж" :
         task.target_type === "zone" ? "Зона" : (task.segments ?? []).map((id) => this._roomName(id)).join(", "));
-      return node("li", label + " · " + (MODES[task.cleaning_mode] ?? ""));
+      const row = node("li", label + " · " + (MODES[task.cleaning_mode] ?? ""));
+      if (zoneName && task.zone_id) row.dataset.zoneId = task.zone_id;
+      return row;
     }));
+    this._renderLabels();
+    this._renderZones();
   }
 
 
@@ -852,9 +896,9 @@ export class VacuumControlCard extends HTMLElement {
     const startMap = mapPoint(start, this._els["map-svg"].getBoundingClientRect(), this._geometry, this._view);
     const zoneElement = event.target.closest?.("[data-zone-id]");
     if (zoneElement && !this._busy) {
-      const id = Number(zoneElement.dataset.zoneId);
-      const entry = this._draft.find((item) => item.id === id);
+      const entry = this._draft.find((item) => String(item.id) === zoneElement.dataset.zoneId);
       if (entry && targetIsFresh(entry.task, this._robot())) {
+        const id = entry.id;
         this._activeZone = id;
         this._gesture = {
           kind: "zone", id, start, startMap,
@@ -1013,7 +1057,7 @@ export class VacuumControlCard extends HTMLElement {
     this._showDrag(entry.label, event);
     this._autoScroll(event.clientY);
     this._showDrop(this._dropIndex(event.clientX, event.clientY));
-    for (const row of this._els.draft.children) row.dataset.dragging = String(Number(row.dataset.entryId) === drag.entryId);
+    for (const row of this._els.draft.children) row.dataset.dragging = String(row.dataset.entryId === String(drag.entryId));
   }
 
   _listUp(event, cancelled = false) {
