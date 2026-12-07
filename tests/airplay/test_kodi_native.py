@@ -34,13 +34,108 @@ from test_mux_callbacks import ANCHOR, access_units, checked
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/host"))
-from ha_host_airplay_intent import airplay_open_parameters  # noqa: E402
+from ha_host_airplay_intent import (  # noqa: E402
+    airplay_open_parameters,
+    settle_airplay_inputstream_prompt,
+)
 
 SCREEN = (640, 360)
 FRAME_BYTES = SCREEN[0] * SCREEN[1] * 3
 COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
 AIRPLAY_INPUTSTREAM = "inputstream.ha-airplay"
 AIRPLAY_INPUTSTREAM_VERSION = "21.3.7.1"
+
+
+def process_uids(process: Path) -> list[int]:
+    """Return all kernel UID fields without following any process links."""
+    rows = (process / "status").read_text().splitlines()
+    return [
+        int(value)
+        for value in next(row for row in rows if row.startswith("Uid:")).split()[1:]
+    ]
+
+
+def process_identity(process: Path) -> tuple[int, int]:
+    """Bind a candidate to the same parent and kernel start time across proc reads."""
+    fields = (process / "stat").read_text().rsplit(")", 1)[1].split()
+    return int(fields[1]), int(fields[19])
+
+
+def library_is_mapped(process: Path, library: Path) -> bool:
+    """Require the executable map's exact path, inode and backing device."""
+    file_stat = library.stat()
+    expected_device = (os.major(file_stat.st_dev), os.minor(file_stat.st_dev))
+    with (process / "maps").open() as source:
+        maps = source.read(4 * 1024 * 1024 + 1)
+    if len(maps) > 4 * 1024 * 1024:
+        message = "Owned Kodi mapping metadata exceeds the fixed bound"
+        raise ValueError(message)
+    for line in maps.splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6 or fields[5] != str(library) or "x" not in fields[1]:
+            continue
+        device = tuple(int(value, 16) for value in fields[3].split(":"))
+        if int(fields[4]) == file_stat.st_ino and device == expected_device:
+            return True
+    return False
+
+
+def inspect_inputstream_candidate(
+    candidate: dict[str, int], request: dict[str, object]
+) -> dict[str, object] | None:
+    """Read one preselected descendant under its UID and exact executable identity."""
+    process = Path("/proc") / str(candidate["pid"])
+    identity = (candidate["parent"], candidate["started"])
+    if (
+        process_identity(process) != identity
+        or process_uids(process) != [request["uid"]] * 4
+    ):
+        return None
+    executable = Path(str(request["executable"]))
+    if (process / "exe").readlink() != executable or not (process / "exe").samefile(
+        executable
+    ):
+        return None
+    library = Path(str(request["library"]))
+    mapped = library_is_mapped(process, library)
+    if process_identity(process) != identity:
+        message = "Owned Kodi process changed during metadata inspection"
+        raise ValueError(message)
+    return {
+        "pid": candidate["pid"],
+        "started": candidate["started"],
+        "executable": str(executable),
+        "mapped": mapped,
+        "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+    }
+
+
+def inspect_inputstream_processes(request: dict[str, object]) -> dict[str, object]:
+    """Run only as the existing Kodi account; never attach, signal, or execute media."""
+    if request["uid"] != os.geteuid():
+        message = "Mapping inspector must run as the dedicated Kodi UID"
+        raise ValueError(message)
+    candidates = request["candidates"]
+    if not isinstance(candidates, list) or len(candidates) > 64:
+        message = "Mapping candidates must be the bounded launch descendants"
+        raise ValueError(message)
+    found = []
+    errors = []
+    for candidate in candidates:
+        try:
+            result = inspect_inputstream_candidate(candidate, request)
+        except (OSError, StopIteration, ValueError) as exc:
+            errors.append({"pid": candidate["pid"], "error": type(exc).__name__})
+            continue
+        if result is not None:
+            found.append(result)
+    mapped = next((item for item in found if item["mapped"]), {})
+    return {
+        "mapped": False,
+        "owned_kodi_processes_checked": len(found),
+        "errors": errors,
+        **mapped,
+    }
 
 
 def free_port() -> int:
@@ -141,8 +236,17 @@ class KodiRPC:
         )
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def call(self, method: str, params: dict[str, object] | None = None) -> object:
+    def call(
+        self,
+        method: str,
+        params: dict[str, object] | None = None,
+        deadline: float | None = None,
+    ) -> object:
         """Send a bounded request to the dedicated CI profile only."""
+        timeout = 1.0 if deadline is None else min(1.0, deadline - time.monotonic())
+        if timeout <= 0:
+            message = "Dedicated Kodi RPC deadline expired before dispatch"
+            raise TimeoutError(message)
         request = urllib.request.Request(  # noqa: S310 - fixed authenticated loopback CI endpoint.
             self.url,
             data=json.dumps(
@@ -153,7 +257,7 @@ class KodiRPC:
                 "Authorization": self.authorization,
             },
         )
-        with self.opener.open(request, timeout=1) as response:
+        with self.opener.open(request, timeout=timeout) as response:
             result = json.load(response)
         if "error" in result:
             message = f"Kodi {method} error: {result['error']}"
@@ -457,18 +561,53 @@ class KodiNativeTests(unittest.TestCase):
             "enabled": False,
         }
 
+    def validate_inputstream_identity(self, details: dict[str, object]) -> None:
+        """Bind addon management to the copied build before any UI or enable call."""
+        self.assertEqual(details.get("addonid"), AIRPLAY_INPUTSTREAM)
+        self.assertEqual(details.get("version"), AIRPLAY_INPUTSTREAM_VERSION)
+        self.assertFalse(details.get("broken"))
+        reported_path = str(details.get("path", ""))
+        if reported_path.startswith("special://home/"):
+            reported_path = str(
+                self.profile / reported_path.removeprefix("special://home/")
+            )
+        self.assertEqual(Path(reported_path).resolve(), self.addon_folder.resolve())
+
+    def startup_prompt_rpc(
+        self, method: str, params: dict[str, object], deadline: float
+    ) -> object:
+        """Retain the real modal evidence seen by the same scoped production helper."""
+        self.assertIn(
+            method,
+            {
+                "GUI.GetProperties",
+                "XBMC.GetInfoLabels",
+                "XBMC.GetInfoBooleans",
+                "Input.Back",
+            },
+        )
+        result = self.rpc.call(method, params, deadline)
+        self.inputstream_evidence["startup_prompt_events"].append(
+            {"method": method, "params": params, "result": result}
+        )
+        return result
+
     def enable_inputstream(self) -> None:
-        """Use Kodi's supported API, never edit its addon database or global FPS."""
+        """Use production's narrow startup handler and the supported Addons API."""
         self.stage = "inputstream-enable"
-        # Kodi 21.2 JSON-RPC Addons.SetAddonEnabled/GetAddonDetails are the normal
-        # addon-management API; only this isolated profile is changed.
-        # https://github.com/xbmc/xbmc/blob/21.2-Omega/xbmc/interfaces/json-rpc/schema/methods.json
         params = {
             "addonid": AIRPLAY_INPUTSTREAM,
             "properties": ["enabled", "version", "path", "broken"],
         }
         details = self.rpc.call("Addons.GetAddonDetails", params)["addon"]
         self.inputstream_evidence["initial_api_details"] = dict(details)
+        self.validate_inputstream_identity(details)
+        self.inputstream_evidence["startup_prompt_events"] = []
+        self.inputstream_evidence["startup_prompt_dismissed"] = (
+            settle_airplay_inputstream_prompt(
+                self.startup_prompt_rpc, time.monotonic() + 3, lambda: None
+            )
+        )
         if not details.get("enabled"):
             self.assertEqual(
                 self.rpc.call(
@@ -477,17 +616,9 @@ class KodiNativeTests(unittest.TestCase):
                 ),
                 "OK",
             )
-            details = self.rpc.call("Addons.GetAddonDetails", params)["addon"]
-        self.assertEqual(details.get("addonid"), AIRPLAY_INPUTSTREAM)
-        self.assertEqual(details.get("version"), AIRPLAY_INPUTSTREAM_VERSION)
+        details = self.rpc.call("Addons.GetAddonDetails", params)["addon"]
+        self.validate_inputstream_identity(details)
         self.assertTrue(details.get("enabled") is True)
-        self.assertFalse(details.get("broken"))
-        reported_path = str(details.get("path", ""))
-        if reported_path.startswith("special://home/"):
-            reported_path = str(
-                self.profile / reported_path.removeprefix("special://home/")
-            )
-        self.assertEqual(Path(reported_path).resolve(), self.addon_folder.resolve())
         advanced = ET.fromstring(  # noqa: S314 - own fixed CI profile.
             (self.profile / "userdata/advancedsettings.xml").read_bytes()
         )
@@ -498,19 +629,14 @@ class KodiNativeTests(unittest.TestCase):
         before = self.inputstream_mapping()
         self.inputstream_evidence["before_play"] = before
         self.assertFalse(before["mapped"], "Inputstream loaded before any test media")
-
-    def is_owned_kodi_process(self, process: Path) -> bool:
-        """Check the dedicated real UID and native Kodi executable together."""
-        status = (process / "status").read_text().splitlines()
-        uid = next(line for line in status if line.startswith("Uid:")).split()[1:]
-        return (
-            len(uid) == 4
-            and all(int(value) == self.account.pw_uid for value in uid)
-            and (process / "exe").readlink().name == "kodi.bin"
+        self.assertGreater(
+            before["owned_kodi_processes_checked"],
+            0,
+            "No owned Kodi process was inspectable: " + json.dumps(before),
         )
 
-    def owned_kodi_processes(self) -> list[Path]:
-        """Inspect only descendants of this test's dedicated Kodi launch."""
+    def owned_kodi_candidates(self) -> list[dict[str, int]]:
+        """Walk only this test's launch tree; sensitive proc reads use its real UID."""
         pending = [self.kodi.pid]
         visited: set[int] = set()
         found = []
@@ -523,40 +649,44 @@ class KodiNativeTests(unittest.TestCase):
             try:
                 children = (process / "task" / str(pid) / "children").read_text()
                 pending.extend(int(child) for child in children.split())
-                if self.is_owned_kodi_process(process):
-                    found.append(process)
+                if process_uids(process) == [self.account.pw_uid] * 4:
+                    parent, started = process_identity(process)
+                    found.append({"pid": pid, "parent": parent, "started": started})
             except (OSError, StopIteration, ValueError):
                 continue
         return found
 
-    def has_inputstream_mapping(self, process: Path) -> bool:
-        """Match the executable mapping's actual file identity, not just an addon label."""
-        library_inode = self.addon_library.stat().st_ino
-        for line in (process / "maps").read_text().splitlines():
-            fields = line.split(maxsplit=5)
-            if len(fields) != 6:
-                continue
-            if (
-                "x" in fields[1]
-                and fields[5] == str(self.addon_library)
-                and int(fields[4]) == library_inode
-            ):
-                return True
-        return False
-
     def inputstream_mapping(self) -> dict[str, object]:
-        """Prove the copied native library is mapped by an owned Kodi descendant."""
-        processes = self.owned_kodi_processes()
-        for process in processes:
-            try:
-                if not self.has_inputstream_mapping(process):
-                    continue
-                digest = hashlib.sha256(self.addon_library.read_bytes()).hexdigest()
-            except (OSError, ValueError):
-                continue
-            self.assertEqual(digest, self.inputstream_evidence["library_sha256"])
-            return {"mapped": True, "pid": int(process.name), "library_sha256": digest}
-        return {"mapped": False, "owned_kodi_processes_checked": len(processes)}
+        """Read exact native mappings as the dedicated UID, without ptrace privileges."""
+        # Debian's pinned ARM64 kodi-bin installs this exact native executable:
+        # https://packages.debian.org/trixie/arm64/kodi-bin/filelist
+        executable = Path("/usr/lib/aarch64-linux-gnu/kodi/kodi.bin").resolve(
+            strict=True
+        )
+        request = {
+            "uid": self.account.pw_uid,
+            "candidates": self.owned_kodi_candidates(),
+            "executable": str(executable),
+            "library": str(self.addon_library),
+        }
+        # Linux proc exe/maps use a credential access check. Container root is
+        # not guaranteed CAP_SYS_PTRACE over the dedicated Kodi UID:
+        # https://github.com/torvalds/linux/blob/v6.12/kernel/ptrace.c
+        result = subprocess.run(  # noqa: S603 - fixed same-UID metadata reader.
+            self.user_command(
+                [sys.executable, str(Path(__file__).resolve()), "--inputstream-map"]
+            ),
+            input=json.dumps(request).encode(),
+            capture_output=True,
+            check=True,
+            timeout=2,
+        )
+        evidence = json.loads(result.stdout)
+        if evidence["mapped"]:
+            self.assertEqual(
+                evidence["library_sha256"], self.inputstream_evidence["library_sha256"]
+            )
+        return evidence
 
     def user_command(self, command: list[str]) -> list[str]:
         """Keep X11 shared-memory peers and audio clients under the same real UID."""
@@ -638,7 +768,11 @@ class KodiNativeTests(unittest.TestCase):
         self.stage = "gui-setup"
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and self.kodi.poll() is None:
-            self.baseline = self.capture(min(3, deadline - time.monotonic()))
+            try:
+                self.baseline = self.capture(min(3, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                self.baseline_record["capture_timeout_seconds"] = exc.timeout
+                break
             self.last_frame = self.baseline
             nonblack = sum(
                 max(self.baseline[offset : offset + 3]) > 24
@@ -1308,4 +1442,9 @@ class KodiNativeTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--inputstream-map"]:
+        sys.stdout.write(
+            json.dumps(inspect_inputstream_processes(json.load(sys.stdin)))
+        )
+    else:
+        unittest.main()
