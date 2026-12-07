@@ -6,8 +6,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from .core import (
@@ -25,8 +26,10 @@ from .core import (
     cancellation_target,
     fail,
     first_step_robot,
+    has_floor_target,
     has_robot_target,
     has_spatial_target,
+    has_whole_target,
     tokens,
 )
 
@@ -103,87 +106,87 @@ def _preview_command(text: str, *, preview: bool) -> str:
     return f"проверь команду {text}" if preview else text
 
 
-@dataclass(frozen=True, slots=True)
-class _Selection:
-    """Bind a pending conversation selector to its resolved entity identity."""
+def _specific_selector(words: list[str], robots: tuple[Robot, ...]) -> list[str]:
+    """Scope an invocation only when its selector names a catalog robot or floor."""
+    text = " ".join(words)
+    return (
+        words
+        if has_robot_target(text, robots) or has_spatial_target(text, robots)
+        else []
+    )
 
-    words: tuple[str, ...]
-    entity_id: str | None
 
-
-def _launch_selector(original: str | None, robots: tuple[Robot, ...]) -> _Selection:
+def _launch_selector(original: str | None, robots: tuple[Robot, ...]) -> str | None:
     if not original:
-        return _Selection((), None)
+        return None
     target = _activation_prefix(tokens(original), launch=True)
     if not target:
-        return _Selection((), None)
+        return None
     selector, _action = activation_target(" ".join(target), robots)
-    text = " ".join(selector)
-    if not has_robot_target(text, robots) and not has_spatial_target(text, robots):
-        return _Selection((), None)
-    robot = activation_robot(text, robots)
-    return _Selection(tuple(selector), robot.entity_id)
+    selector = _specific_selector(selector, robots)
+    return activation_robot(" ".join(selector), robots).entity_id if selector else None
 
 
-def _checked_selector(selection: _Selection, robots: tuple[Robot, ...]) -> list[str]:
-    if selection.entity_id is not None:
-        try:
-            current = activation_robot(" ".join(selection.words), robots).entity_id
-        except PlanError:
-            current = None
-        if current != selection.entity_id:
-            fail(
-                "selection_changed",
-                "Выбор пылесоса изменился. Назовите пылесос заново.",
-            )
-    return list(selection.words)
+def _validate_selection(entity_id: str | None, robots: tuple[Robot, ...]) -> None:
+    if entity_id is not None and not any(
+        robot.entity_id == entity_id for robot in robots
+    ):
+        fail(
+            "selection_changed",
+            "Выбранный пылесос недоступен. Назовите пылесос заново.",
+        )
 
 
 def _selection_after_command(
-    text: str, selection: _Selection, robots: tuple[Robot, ...]
-) -> _Selection:
-    """Follow a resolved override or clarification while retaining a stable identity."""
+    text: str, entity_id: str | None, robots: tuple[Robot, ...]
+) -> str | None:
+    """Resolve a robot using explicit input or the stable entity default."""
     try:
-        robot = first_step_robot(text, robots)
+        return first_step_robot(text, robots, robot_entity_id=entity_id).entity_id
     except PlanError:
-        return selection
-    if robot.entity_id == selection.entity_id:
-        return selection
-    for label in (robot.name, *robot.aliases, robot.floor, *robot.floor_aliases):
-        if not label:
-            continue
-        try:
-            resolved = activation_robot(label, robots)
-        except PlanError:
-            continue
-        if resolved.entity_id == robot.entity_id:
-            return _Selection(tuple(tokens(label)), robot.entity_id)
-    return _Selection((), robot.entity_id)
+        return entity_id
 
 
 @dataclass(frozen=True, slots=True)
-class _PendingCancellation:
-    """Clear only the conversation version whose cancellation actually succeeds."""
+class _Conversation:
+    """Bounded session state separates the selected robot from its accepted queue."""
+
+    identity: int
+    robot_entity_id: str | None
+    selected_message_id: int
+    accepted_queue_id: str | None = None
+    accepted_message_id: int = -1
+
+
+@dataclass(frozen=True, slots=True)
+class _RequestScope:
+    """Freeze callback scope and conversation ownership before any execution await."""
 
     session_key: tuple[str, str, str]
-    context: tuple[_Selection, float]
+    conversation_id: int
+    message_id: int
+    robot_entity_id: str | None = None
+    accepted_queue_id: str | None = None
+    preview: bool = False
+    cancelling: bool = False
 
 
 def _continue_activation(
-    text: str, selector: _Selection, robots: tuple[Robot, ...]
+    text: str, entity_id: str | None, robots: tuple[Robot, ...]
 ) -> str:
-    """Answer this session's cleaning prompt without borrowing another user's target."""
+    """Infer only an omitted cleaning action; entity scope is passed separately."""
     command, preview = voice_preview(text)
     words = tokens(command)
     if words[:1] == ["сначала"]:
         words = words[1:]
     first = SEQUENCE_RE.split(" ".join(words), maxsplit=1)[0]
-    target = (
-        [] if has_robot_target(first, robots) else _checked_selector(selector, robots)
-    )
-    if not set(tokens(first)) & ACTIONS and has_spatial_target(first, robots):
-        target.append("убери")
-    return _preview_command(" ".join((*target, *words)), preview=preview)
+    if not (has_robot_target(first, robots) or has_floor_target(first, robots)):
+        _validate_selection(entity_id, robots)
+    if not set(tokens(first)) & ACTIONS and (
+        has_spatial_target(first, robots) or has_whole_target(first, robots)
+    ):
+        words.insert(0, "убери")
+    return _preview_command(" ".join(words), preview=preview)
 
 
 def _activation_command(
@@ -210,6 +213,7 @@ def _activation_command(
     preview = activation_preview or command_preview
     command = tokens(stripped)
     if " ".join(command) in STATUS_COMMANDS | CANCEL_COMMANDS:
+        selector = _specific_selector(selector, robots)
         return _preview_command(" ".join((*selector, *command)), preview=preview)
     if command[:1] == ["сначала"]:
         command = command[1:]
@@ -230,6 +234,7 @@ class _RequestRecord:
     created_at: float
     task: asyncio.Future[dict[str, Any]]
     observation: dict[str, Any]
+    scope: _RequestScope | None
 
 
 class Dialogs:
@@ -239,7 +244,7 @@ class Dialogs:
         self,
         skill_id: str,
         user_ids: set[str],
-        command: Callable[[str, tuple[Robot, ...]], Awaitable[dict[str, Any]]],
+        command: Callable[..., Awaitable[dict[str, Any]]],
         *,
         timeout: float = RESPONSE_TIMEOUT,
         catalog: Callable[[], tuple[Robot, ...]] | None = None,
@@ -250,7 +255,8 @@ class Dialogs:
         self.timeout = timeout
         self.catalog = catalog
         self.requests: dict[tuple[str, str, str, int], _RequestRecord] = {}
-        self.contexts: dict[tuple[str, str, str], tuple[_Selection, float]] = {}
+        self.contexts: dict[tuple[str, str, str], tuple[_Conversation, float]] = {}
+        self._next_conversation_id = 0
         self.on_update = on_update
         self.last_request: dict[str, Any] = {}
 
@@ -303,9 +309,9 @@ class Dialogs:
         session: dict[str, Any],
         request: dict[str, Any],
         robots: tuple[Robot, ...],
-    ) -> tuple[str, _PendingCancellation | None]:
-        """Keep a bounded selection only after this authorized session's launch."""
-        text, original = request.get("command", ""), request.get("original_utterance")
+    ) -> tuple[str, _RequestScope]:
+        """Capture the authorized conversation and its stable identity."""
+        text, original = request["command"], request.get("original_utterance")
         now = time.monotonic()
         self.contexts = {
             key: value
@@ -316,31 +322,69 @@ class Dialogs:
         new_session = session.get("new") is True
         if new_session:
             self.contexts.pop(session_key, None)
-            if not text.strip() and len(self.contexts) < MAX_REQUESTS:
-                self.contexts[session_key] = (_launch_selector(original, robots), now)
+        continued = session_key in self.contexts
         text = _activation_command(text.strip(), original, new_session, robots)
-        if new_session or not text or session_key not in self.contexts:
-            return text, None
-        return self._followup_command(session_key, text, robots)
+        if not continued:
+            if len(self.contexts) >= MAX_REQUESTS:
+                fail("too_many_requests", "Слишком много запросов. Попробуйте позже.")
+            entity_id = (
+                _launch_selector(original, robots) if new_session and not text else None
+            )
+            self._next_conversation_id += 1
+            self.contexts[session_key] = (
+                _Conversation(
+                    self._next_conversation_id, entity_id, session["message_id"]
+                ),
+                now,
+            )
+        conversation, _seen = self.contexts[session_key]
+        scope = _RequestScope(
+            session_key,
+            conversation.identity,
+            session["message_id"],
+            preview=voice_preview(text)[1],
+        )
+        return self._followup_command(scope, text, robots, continue_prompt=continued)
 
     def _followup_command(
-        self, session_key: tuple[str, str, str], text: str, robots: tuple[Robot, ...]
-    ) -> tuple[str, _PendingCancellation | None]:
-        context = self.contexts[session_key]
-        command, preview = voice_preview(text)
-        cancelling, entity_id = cancellation_target(command, robots)
+        self,
+        scope: _RequestScope,
+        text: str,
+        robots: tuple[Robot, ...],
+        *,
+        continue_prompt: bool,
+    ) -> tuple[str, _RequestScope]:
+        conversation, seen = self.contexts[scope.session_key]
+        command, _preview = voice_preview(text)
+        cancelling, explicit_entity_id = cancellation_target(command, robots)
         if cancelling:
-            if entity_id is None:
-                text = _continue_activation(text, context[0], robots)
-            pending = None if preview else _PendingCancellation(session_key, context)
-            return text, pending
-        if " ".join(tokens(command)) not in STATUS_COMMANDS:
-            text = _continue_activation(text, context[0], robots)
-            if not preview:
-                selection = _selection_after_command(text, context[0], robots)
-                if selection is not context[0]:
-                    self.contexts[session_key] = (selection, context[1])
-        return text, None
+            if explicit_entity_id is None and continue_prompt:
+                if not scope.preview and conversation.accepted_queue_id:
+                    return command, replace(
+                        scope,
+                        accepted_queue_id=conversation.accepted_queue_id,
+                        cancelling=True,
+                    )
+                _validate_selection(conversation.robot_entity_id, robots)
+                scope = replace(scope, robot_entity_id=conversation.robot_entity_id)
+            return text, replace(scope, cancelling=not scope.preview)
+        if not text or " ".join(tokens(command)) in STATUS_COMMANDS:
+            return text, scope
+        if continue_prompt:
+            text = _continue_activation(text, conversation.robot_entity_id, robots)
+        entity_id = _selection_after_command(
+            voice_preview(text)[0], conversation.robot_entity_id, robots
+        )
+        if not scope.preview:
+            self.contexts[scope.session_key] = (
+                replace(
+                    conversation,
+                    robot_entity_id=entity_id,
+                    selected_message_id=scope.message_id,
+                ),
+                seen,
+            )
+        return text, replace(scope, robot_entity_id=entity_id)
 
     @staticmethod
     def response(text: str) -> dict[str, Any]:
@@ -349,6 +393,13 @@ class Dialogs:
             "version": "1.0",
             "response": {"text": text[:1024], "end_session": False},
         }
+
+    def _newer_request_exists(self, key: tuple[str, str, str, int]) -> bool:
+        """Derive session ordering from bounded, unexpired replay records."""
+        return any(
+            previous[:3] == key[:3] and previous[3] > key[3]
+            for previous in self.requests
+        )
 
     async def handle(self, data: Any) -> dict[str, Any]:
         """Authenticate and deduplicate before changing conversation context."""
@@ -376,9 +427,13 @@ class Dialogs:
                 raise DialogsDeniedError
             task = record.task
         else:
-            task, observation = self._start_request(data, robots)
+            if self._newer_request_exists(key):
+                raise DialogsDeniedError
+            task, observation, scope = self._start_request(data, robots)
             if len(self.requests) < MAX_REQUESTS:
-                self.requests[key] = _RequestRecord(fingerprint, now, task, observation)
+                self.requests[key] = _RequestRecord(
+                    fingerprint, now, task, observation, scope
+                )
         try:
             result = await asyncio.wait_for(asyncio.shield(task), self.timeout)
         except TimeoutError:
@@ -390,29 +445,28 @@ class Dialogs:
 
     def _start_request(
         self, data: dict[str, Any], robots: tuple[Robot, ...]
-    ) -> tuple[asyncio.Future[dict[str, Any]], dict[str, Any]]:
-        """Cache preparation refusals under the same replay identity as executions."""
+    ) -> tuple[asyncio.Future[dict[str, Any]], dict[str, Any], _RequestScope | None]:
+        """Cache refusals and capture execution scope under the replay key."""
         try:
-            command, observation, cancellation = self._prepare_request(data, robots)
+            command, observation, scope = self._prepare_request(data, robots)
         except PlanError as error:
             observation = self.last_request
             result = {"ok": False, "message": error.message, "code": error.code}
             self._observe_result(observation, result)
             task = asyncio.get_running_loop().create_future()
             task.set_result(result)
-            return task, observation
+            return task, observation, None
         return (
             asyncio.create_task(
-                self._execute_command(
-                    command, robots, observation, cancellation=cancellation
-                )
+                self._execute_command(command, robots, observation, scope)
             ),
             observation,
+            scope,
         )
 
     def _prepare_request(
         self, data: dict[str, Any], robots: tuple[Robot, ...]
-    ) -> tuple[str, dict[str, Any], _PendingCancellation | None]:
+    ) -> tuple[str, dict[str, Any], _RequestScope]:
         """Normalize one new identity and keep its preview flag at dispatch."""
         request = data["request"]
         observation = {
@@ -427,38 +481,70 @@ class Dialogs:
         self.last_request = observation
         if len(self.requests) >= MAX_REQUESTS:
             fail("too_many_requests", "Слишком много запросов. Попробуйте позже.")
-        text, cancellation = self._session_command(data["session"], request, robots)
+        text, scope = self._session_command(data["session"], request, robots)
         observation["normalized_command"] = text
-        observation["preview"] = voice_preview(text)[1]
+        observation["preview"] = scope.preview
         if self.on_update:
             self.on_update()
         command = request["command"].strip()
-        if observation["preview"] or " ".join(tokens(command)) not in STATUS_COMMANDS:
+        if scope.preview or " ".join(tokens(command)) not in STATUS_COMMANDS:
             command = text
-        return command, observation, cancellation
+        return command, observation, scope
 
     async def _execute_command(
         self,
         command: str,
         robots: tuple[Robot, ...],
         observation: dict[str, Any],
-        *,
-        cancellation: _PendingCancellation | None = None,
+        scope: _RequestScope,
     ) -> dict[str, Any]:
-        """Complete the observation even after the webhook response deadline."""
+        """Complete the captured request even after the webhook response deadline."""
+        kwargs = {
+            key: value
+            for key, value in (
+                ("robot_entity_id", scope.robot_entity_id),
+                ("accepted_queue_id", scope.accepted_queue_id),
+            )
+            if value is not None
+        }
         if command:
-            result = await self.command(command, robots)
+            result = await self.command(command, robots, **kwargs)
         else:
             message = "Скажите, какой пылесос, режим и комнату выбрать для уборки."
             result = {"ok": True, "message": message}
-        if (
-            result.get("ok")
-            and cancellation
-            and self.contexts.get(cancellation.session_key) is cancellation.context
-        ):
-            self.contexts.pop(cancellation.session_key)
+        self._finish_scope(scope, result)
         self._observe_result(observation, result)
         return result
+
+    def _finish_scope(self, scope: _RequestScope, result: dict[str, Any]) -> None:
+        if scope.preview or not result.get("ok"):
+            return
+        context = self.contexts.get(scope.session_key)
+        if context is None or context[0].identity != scope.conversation_id:
+            return
+        conversation, seen = context
+        if scope.cancelling:
+            if (
+                max(conversation.selected_message_id, conversation.accepted_message_id)
+                <= scope.message_id
+            ):
+                self.contexts.pop(scope.session_key)
+            return
+        queue_id = result.get("accepted_queue_id")
+        if (
+            result.get("status") == "started"
+            and isinstance(queue_id, str)
+            and re.fullmatch(r"[0-9a-f]{32}", queue_id)
+            and scope.message_id > conversation.accepted_message_id
+        ):
+            self.contexts[scope.session_key] = (
+                replace(
+                    conversation,
+                    accepted_queue_id=queue_id,
+                    accepted_message_id=scope.message_id,
+                ),
+                seen,
+            )
 
     def _observe_result(
         self, observation: dict[str, Any], result: dict[str, Any]

@@ -24,10 +24,12 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         load_modules()
         self.module = importlib.import_module("vacuum_voice_engine_tests.dialogs")
         self.calls = []
+        self.scopes = []
         self.gate = None
 
-        async def command(text: str, _robots: tuple) -> dict:
+        async def command(text: str, _robots: tuple, **scope: str) -> dict:
             self.calls.append(text)
+            self.scopes.append(scope)
             if self.gate:
                 await self.gate.wait()
             return {"ok": True, "message": text}
@@ -66,6 +68,14 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             },
             "request": {"type": "SimpleUtterance", "command": "убери кухню"},
         }
+
+    def _plan(self, core, text, robots, index=-1) -> list:
+        """Use the entity scope actually delivered beside the captured utterance."""
+        scope = self.scopes[index] if self.scopes else {}
+        kwargs = {
+            key: value for key, value in scope.items() if key == "robot_entity_id"
+        }
+        return core.plan_text(text, robots, **kwargs)
 
     def tearDown(self) -> None:
         self.dialogs.close()
@@ -122,8 +132,8 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         plans = []
 
-        async def plan(text: str, snapshot: tuple) -> dict:
-            tasks = core.plan_text(text, snapshot)
+        async def plan(text: str, snapshot: tuple, **scope: str) -> dict:
+            tasks = core.plan_text(text, snapshot, **scope)
             plans.extend(tasks)
             return {"ok": True, "message": tasks[0].robot_entity_id}
 
@@ -296,7 +306,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 "vacuum.first", "Борис", rooms=(core.Room(1, "Кухня"),), map_id="one"
             ),
         )
-        plan = core.plan_text(self.calls[-1], robots)
+        plan = self._plan(core, self.calls[-1], robots)
         self.assertEqual([task.segments for task in plan], [(1,), (1,)])
         self.assertEqual(
             [task.cleaning_mode for task in plan], ["vacuum_only", "vacuum_and_mop"]
@@ -332,6 +342,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             )
             with self.subTest(activation=activation, command=command):
                 self.calls.clear()
+                self.scopes.clear()
                 response = await self.dialogs.handle(self.payload)
                 self.assertTrue(response["response"]["text"])
                 self.assertEqual(self.calls, [])
@@ -348,9 +359,10 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             )
             with self.subTest(command=command):
                 self.calls.clear()
+                self.scopes.clear()
                 await self.dialogs.handle(self.payload)
                 self.assertEqual(len(self.calls), 1)
-                task = core.plan_text(self.calls[0], self.robots)[0]
+                task = self._plan(core, self.calls[0], self.robots)[0]
                 self.assertEqual(task.robot_entity_id, "vacuum.first")
                 self.assertEqual(task.target_type, "all")
                 self.assertEqual(task.cleaning_mode, "vacuum_only")
@@ -371,6 +383,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             robots[owner] = replace(robots[owner], rooms=(room,))
             self.robots = tuple(robots)
             self.calls.clear()
+            self.scopes.clear()
             self.payload["session"].update(new=True, message_id=index)
             self.payload["request"].update(
                 command="алиса", original_utterance="Попроси Бориса убраться Алиса"
@@ -380,10 +393,10 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.calls), 1)
                 if owner == 1:
                     with self.assertRaises(core.PlanError) as raised:
-                        core.plan_text(self.calls[0], self.robots)
+                        self._plan(core, self.calls[0], self.robots)
                     self.assertEqual(raised.exception.code, "conflicting_target")
                     continue
-                task = core.plan_text(self.calls[0], self.robots)[0]
+                task = self._plan(core, self.calls[0], self.robots)[0]
                 self.assertEqual(task.robot_entity_id, "vacuum.first")
                 self.assertEqual(task.target_type, "segments")
                 self.assertEqual(task.segments, (1,))
@@ -404,6 +417,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             )
             with self.subTest(alias=alias):
                 self.calls.clear()
+                self.scopes.clear()
                 await self.dialogs.handle(self.payload)
                 self.assertEqual(self.calls, [])
 
@@ -418,10 +432,12 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         current = [captured]
         plans, snapshots = [], []
 
-        async def plan(text: str, snapshot=None) -> dict:
+        async def plan(text: str, snapshot=None, **scope: str) -> dict:
             # The fallback reproduces the pre-fix callback's fresh catalog read.
             snapshots.append(snapshot)
-            tasks = core.plan_text(text, current[0] if snapshot is None else snapshot)
+            tasks = core.plan_text(
+                text, current[0] if snapshot is None else snapshot, **scope
+            )
             plans.extend(tasks)
             return {"ok": True, "message": tasks[0].target_type}
 
@@ -465,7 +481,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 original_utterance=f"Попроси {activation} {command}",
             )
             await self.dialogs.handle(self.payload)
-            tasks = core.plan_text(self.calls[-1], self.robots)
+            tasks = self._plan(core, self.calls[-1], self.robots)
             self.assertEqual([task.cleaning_mode for task in tasks], modes)
             self.assertEqual(
                 [task.robot_entity_id for task in tasks], ["vacuum.first"] * 2
@@ -495,7 +511,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(activation=activation, command=command):
                 await self.dialogs.handle(self.payload)
                 self.assertEqual(len(self.calls), index + 1)
-                task = core.plan_text(self.calls[-1], self.robots)[0]
+                task = self._plan(core, self.calls[-1], self.robots)[0]
                 self.assertEqual(task.robot_entity_id, "vacuum.first")
                 self.assertEqual(task.cleaning_mode, mode)
                 self.assertEqual(task.segments, (2,))
@@ -506,7 +522,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.dialogs.handle(self.payload)
         with self.assertRaises(core.PlanError) as caught:
-            core.plan_text(self.calls[-1], self.robots)
+            self._plan(core, self.calls[-1], self.robots)
         self.assertEqual(caught.exception.code, "ambiguous_robot")
 
     async def test_activation_dry_action_cannot_be_dropped_by_a_wet_command(
@@ -520,7 +536,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.dialogs.handle(self.payload)
         with self.assertRaises(core.PlanError) as caught:
-            core.plan_text(self.calls[-1], self.robots)
+            self._plan(core, self.calls[-1], self.robots)
         self.assertEqual(caught.exception.code, "conflicting_mode")
         self.payload["session"]["message_id"] = 2
         self.payload["request"].update(
@@ -528,7 +544,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             original_utterance="Попроси Бориса пропылесосить и помой гостиную",
         )
         await self.dialogs.handle(self.payload)
-        task = core.plan_text(self.calls[-1], self.robots)[0]
+        task = self._plan(core, self.calls[-1], self.robots)[0]
         self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
         self.assertEqual(task.robot_entity_id, "vacuum.first")
         self.assertEqual(task.segments, (2,))
@@ -572,7 +588,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             command="в гостиной", original_utterance="в гостиной"
         )
         await self.dialogs.handle(self.payload)
-        task = core.plan_text(self.calls[-1], self.robots)[0]
+        task = self._plan(core, self.calls[-1], self.robots)[0]
         self.assertEqual(task.robot_entity_id, "vacuum.first")
         self.assertEqual(task.segments, (2,))
         self.assertEqual(task.cleaning_mode, "vacuum_only")
@@ -590,7 +606,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.dialogs.handle(self.payload)
         with self.assertRaises(core.PlanError) as caught:
-            core.plan_text(self.calls[-1], self.robots)
+            self._plan(core, self.calls[-1], self.robots)
         self.assertEqual(caught.exception.code, "ambiguous_robot")
 
     async def test_preview_recovers_the_same_robot_and_room_without_losing_marker(
@@ -605,7 +621,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         await self.dialogs.handle(self.payload)
         command, preview = self.module.voice_preview(self.calls[-1])
         self.assertTrue(preview)
-        task = core.plan_text(command, self.robots)[0]
+        task = self._plan(core, command, self.robots)[0]
         self.assertEqual(task.robot_entity_id, "vacuum.first")
         self.assertEqual(task.segments, (2,))
         self.assertEqual(
@@ -668,7 +684,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.dialogs.handle(self.payload)
         with self.assertRaises(core.PlanError):
-            core.plan_text(self.calls[-1], self.robots)
+            self._plan(core, self.calls[-1], self.robots)
         self.robots = (replace(self.robots[0], rooms=()),)
         self.payload["session"]["message_id"] = 2
         self.payload["request"].update(
@@ -676,7 +692,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.dialogs.handle(self.payload)
         with self.assertRaises(core.PlanError):
-            core.plan_text(self.calls[-1], self.robots)
+            self._plan(core, self.calls[-1], self.robots)
 
     async def test_explicit_new_robot_overrides_a_pending_room_prompt(self) -> None:
         core = importlib.import_module("vacuum_voice_engine_tests.core")
@@ -690,7 +706,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             command="федор в гостиной", original_utterance="Федор в гостиной"
         )
         await self.dialogs.handle(self.payload)
-        task = core.plan_text(self.calls[-1], self.robots)[0]
+        task = self._plan(core, self.calls[-1], self.robots)[0]
         self.assertEqual(task.robot_entity_id, "vacuum.second")
         self.assertEqual(task.segments, (9,))
 
@@ -705,7 +721,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             await self.dialogs.handle(self.payload)
             command, preview = self.module.voice_preview(self.calls[-1])
             self.assertTrue(preview)
-            task = core.plan_text(command, self.robots)[0]
+            task = self._plan(core, command, self.robots)[0]
             self.assertEqual(task.robot_entity_id, "vacuum.first")
             self.assertEqual(task.segments, (2,))
 
@@ -721,7 +737,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         await self.dialogs.handle(self.payload)
         command, preview = self.module.voice_preview(self.calls[-1])
         self.assertTrue(preview)
-        task = core.plan_text(command, self.robots)[0]
+        task = self._plan(core, command, self.robots)[0]
         self.assertEqual(task.robot_entity_id, "vacuum.first")
         self.assertEqual(task.segments, (2,))
         self.payload["session"]["message_id"] = 1
@@ -781,7 +797,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             command="сначала убери кухню затем Федор помой гостиную"
         )
         await self.dialogs.handle(self.payload)
-        tasks = core.plan_text(self.calls[-1], self.robots)
+        tasks = self._plan(core, self.calls[-1], self.robots)
         self.assertEqual(
             [
                 (task.robot_entity_id, task.segments, task.cleaning_mode)
@@ -793,9 +809,10 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_pending_selector_rejects_renamed_removed_or_reassigned_robot(
+    async def test_pending_entity_survives_label_changes_and_rejects_removal(
         self,
     ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
         original = self.robots
         catalogs = (
             (replace(original[0], name="Иван"), original[1]),
@@ -817,10 +834,19 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 self.payload["request"].update(
                     command="в гостиной", original_utterance="в гостиной"
                 )
+                before = len(self.calls)
                 await self.dialogs.handle(self.payload)
-                self.assertEqual(self.calls, [])
-                self.assertEqual(self.dialogs.last_request["status"], "rejected")
-                self.assertEqual(self.dialogs.last_request["code"], "selection_changed")
+                if index == 1:
+                    self.assertEqual(len(self.calls), before)
+                    self.assertEqual(
+                        self.dialogs.last_request["code"], "selection_changed"
+                    )
+                else:
+                    self.assertEqual(
+                        self.scopes[-1], {"robot_entity_id": "vacuum.first"}
+                    )
+                    task = self._plan(core, self.calls[-1], self.robots)[0]
+                    self.assertEqual(task.robot_entity_id, "vacuum.first")
 
     async def test_pending_floor_selector_cannot_move_to_another_robot(self) -> None:
         self.payload["session"].update(new=True, message_id=0)
@@ -835,8 +861,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         self.payload["session"].update(new=False, message_id=1)
         self.payload["request"].update(command="в гостиной")
         await self.dialogs.handle(self.payload)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(self.dialogs.last_request["code"], "selection_changed")
+        self.assertEqual(self.scopes[-1], {"robot_entity_id": "vacuum.first"})
 
     async def test_named_cancel_keeps_selector_instead_of_global_shortcut(self) -> None:
         self.payload["session"].update(new=True, message_id=0)
@@ -858,7 +883,8 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         self.payload["session"].update(new=False, message_id=1)
         self.payload["request"].update(command="отмени очередь")
         await self.dialogs.handle(self.payload)
-        self.assertEqual(self.calls, ["пылесос борис отмени очередь"])
+        self.assertEqual(self.calls, ["отмени очередь"])
+        self.assertEqual(self.scopes[-1], {"robot_entity_id": "vacuum.first"})
         self.assertEqual(self.dialogs.contexts, {})
 
     async def test_named_session_continues_a_leading_ordered_sequence(self) -> None:
@@ -874,7 +900,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             original_utterance="сначала убери кухню затем помой там",
         )
         await self.dialogs.handle(self.payload)
-        tasks = core.plan_text(self.calls[-1], self.robots)
+        tasks = self._plan(core, self.calls[-1], self.robots)
         self.assertEqual([task.robot_entity_id for task in tasks], ["vacuum.first"] * 2)
         self.assertEqual([task.segments for task in tasks], [(1,), (1,)])
         self.assertEqual(
@@ -903,9 +929,10 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         reply["request"].update(command="в гостиной")
         await self.dialogs.handle(reply)
         with self.assertRaises(core.PlanError) as caught:
-            core.plan_text(self.calls[-1], self.robots)
+            self._plan(core, self.calls[-1], self.robots)
         self.assertEqual(caught.exception.code, "missing_action")
-        self.assertEqual(self.calls, ["пылесос борис отмени очередь", "в гостиной"])
+        self.assertEqual(self.calls, ["отмени очередь", "в гостиной"])
+        self.assertEqual(self.scopes[0], {"robot_entity_id": "vacuum.first"})
 
     async def test_replayed_empty_launch_rejects_a_changed_robot_identity(self) -> None:
         self.payload["session"].update(new=True, message_id=0)
@@ -935,6 +962,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                     _robots: tuple,
                     gate: asyncio.Event = release,
                     response: dict = result,
+                    **_scope: str,
                 ) -> dict:
                     await gate.wait()
                     return response
@@ -964,7 +992,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         release, settled = asyncio.Event(), asyncio.Event()
         updates = []
 
-        async def command(text: str, _robots: tuple) -> dict:
+        async def command(text: str, _robots: tuple, **_scope: str) -> dict:
             if text == "убери кухню":
                 await release.wait()
                 settled.set()
@@ -1040,7 +1068,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                     command=command, original_utterance=original
                 )
                 await self.dialogs.handle(self.payload)
-                tasks = core.plan_text(self.calls[-1], self.robots)
+                tasks = self._plan(core, self.calls[-1], self.robots)
                 self.assertEqual(
                     [task.robot_entity_id for task in tasks],
                     ["vacuum.first"] * len(tasks),
@@ -1063,7 +1091,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             command="в гостиной", original_utterance="в гостиной"
         )
         await self.dialogs.handle(self.payload)
-        tasks = core.plan_text(self.calls[-1], self.robots)
+        tasks = self._plan(core, self.calls[-1], self.robots)
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0].segments, (2,))
         self.assertEqual(tasks[0].robot_entity_id, "vacuum.first")
@@ -1073,7 +1101,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.dialogs.handle(self.payload)
         with self.assertRaises(core.PlanError) as caught:
-            core.plan_text(self.calls[-1], self.robots)
+            self._plan(core, self.calls[-1], self.robots)
         self.assertEqual(caught.exception.code, "missing_action")
 
     async def test_empty_allowlist_is_closed(self) -> None:

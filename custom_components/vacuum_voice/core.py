@@ -672,6 +672,21 @@ def has_robot_target(text: str, robots: tuple[Robot, ...]) -> bool:
     )
 
 
+def has_floor_target(text: str, robots: tuple[Robot, ...]) -> bool:
+    """Recognize an explicit floor outside a robot's own registered name."""
+    mentions = _mentions(tokens(text), robots)
+    return any(
+        kind == "floor" and not _inside_robot(mentions, start, end)
+        for kind, start, end in mentions
+    )
+
+
+def has_whole_target(text: str, robots: tuple[Robot, ...]) -> bool:
+    """Recognize supported whole-map phrases without expanding unknown rooms."""
+    words = tokens(text)
+    return bool(_whole_indices(words, _mentions(words, robots)))
+
+
 def has_spatial_target(text: str, robots: tuple[Robot, ...]) -> bool:
     """Recognize catalog locations with the planner's exact label rules."""
     mentions = _mentions(tokens(text), robots)
