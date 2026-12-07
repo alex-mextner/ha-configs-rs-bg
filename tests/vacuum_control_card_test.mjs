@@ -912,3 +912,26 @@ test("pending voice preparation retains its disabled inputs and progress across 
   assert.equal(panel._els["pack-url"].disabled, false);
   assert.match(panel._els.message.textContent, /Пакет подготовлен/);
 });
+
+
+test("stub configuration chooses the supported catalog vacuum instead of an unrelated first entity", () => {
+  const hass = { states: {
+    "vacuum.unrelated": { state: "docked", attributes: {} },
+    [robot.entity_id]: { state: "docked", attributes: {} },
+    "sensor.vacuum_voice": { attributes: { robots: [robot] } },
+  } };
+  assert.deepEqual(Card.getStubConfig(hass), { type: "custom:vacuum-control-card", entity: robot.entity_id });
+  hass.states["sensor.vacuum_voice"].attributes.robots = [
+    { entity_id: "sensor.unrelated" }, { ...robot, entity_id: "vacuum.future_model" },
+  ];
+  assert.equal(Card.getStubConfig(hass).entity, "vacuum.future_model");
+});
+
+test("stub configuration stays unbound while the supported catalog is unavailable", () => {
+  for (const catalog of [undefined, { attributes: {} }, { attributes: { robots: [] } }]) {
+    const hass = { states: {
+      "vacuum.unrelated": { state: "docked", attributes: {} }, "sensor.vacuum_voice": catalog,
+    } };
+    assert.deepEqual(Card.getStubConfig(hass), { type: "custom:vacuum-control-card" });
+  }
+});

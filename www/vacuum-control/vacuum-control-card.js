@@ -64,7 +64,9 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   static getStubConfig(hass) {
-    const entity = Object.keys(hass?.states ?? {}).find((id) => id.startsWith("vacuum."));
+    const robots = hass?.states?.["sensor.vacuum_voice"]?.attributes?.robots;
+    const entity = (Array.isArray(robots) ? robots : [])
+      .find((robot) => /^vacuum\.[a-z0-9_]+$/.test(robot?.entity_id))?.entity_id;
     return { type: "custom:vacuum-control-card", ...(entity ? { entity } : {}) };
   }
 
