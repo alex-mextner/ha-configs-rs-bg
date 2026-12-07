@@ -379,18 +379,70 @@ test("adding a second finger cancels pending room tap and continuously pans/zoom
   assert.equal(card._pointers.size, 0);
 });
 
-test("room drag inserts at the requested list position and cancellation adds nothing", () => {
-  const card = mapController(); card._draft = [entry(1), entry(2)];
+test("selected room map drags match list reordering without adding cleaning jobs", () => {
+  for (const [id, gap, expected] of [[1, 2, [2, 1]], [2, 0, [2, 1]], [1, 1, [1, 2]]]) {
+    const card = mapController(); card._draft = [entry(1), entry(2)];
+    const original = [...card._draft];
+    const position = clientForRoom(card, id);
+    card._dropIndex = () => gap;
+    card._mapDown(event(1, position.x, position.y));
+    card._mapMove(event(1, position.x + 30, position.y + 60));
+    card._mapUp(event(1, position.x + 30, position.y + 60));
+    const list = mapController(); list._draft = [...original]; list._dropIndex = () => gap;
+    list._listDown(event(4, 200, 400), id, element());
+    list._listMove(event(4, 200, 480)); list._listUp(event(4, 200, 480));
+    assert.deepEqual(card._draft, list._draft);
+    assert.deepEqual(card._draft.map((item) => item.task.segments[0]), expected);
+    assert.ok(card._draft.every((item) => original.includes(item)), "Moving preserves entry identity and target");
+    assert.deepEqual(model.launchTasks(robot, "vacuum_only", card._draft).map((task) => task.segments[0]), expected);
+  }
+});
+
+test("new room drags insert at the requested gap and cancelled drags preserve the draft", () => {
+  const card = mapController(); card._draft = [entry(2)];
   const position = clientForRoom(card, 1);
-  card._dropIndex = () => 1;
+  card._dropIndex = () => 0;
   card._mapDown(event(1, position.x, position.y));
   card._mapMove(event(1, position.x + 30, position.y + 60));
   card._mapUp(event(1, position.x + 30, position.y + 60));
-  assert.deepEqual(card._draft.map((item) => item.task.segments[0]), [1, 1, 2]);
+  assert.deepEqual(card._draft.map((item) => item.task.segments[0]), [1, 2]);
+  const before = [...card._draft]; card._dropIndex = () => 2;
   card._mapDown(event(1, position.x, position.y));
   card._mapMove(event(1, position.x + 30, position.y + 60));
   card._mapUp(event(1, position.x + 30, position.y + 60), true);
-  assert.equal(card._draft.length, 3);
+  assert.deepEqual(card._draft, before);
+});
+
+test("repeated room taps keep one step and removal allows selecting that room again", () => {
+  withDocument(() => {
+    const card = mapController();
+    const position = clientForRoom(card, 1);
+    const tap = () => { card._mapDown(event(1, position.x, position.y)); card._mapUp(event(1, position.x, position.y)); };
+    tap(); const selected = card._draft[0]; card._addRoom(2); tap();
+    assert.deepEqual(card._draft.map((item) => item.task.segments[0]), [1, 2]);
+    assert.equal(card._draft[0], selected);
+    card._draftRow(selected, 0).children[3].listeners.click();
+    assert.deepEqual(card._draft.map((item) => item.task.segments[0]), [2]);
+    tap();
+    assert.deepEqual(card._draft.map((item) => item.task.segments[0]), [2, 1]);
+    assert.notEqual(card._draft[1].id, selected.id);
+  });
+});
+
+test("selected rooms can be reordered when the draft already has ten steps", () => {
+  const card = mapController(); card._draft = [entry(1), entry(2)];
+  card._draft.push(...Array.from({ length: 8 }, (_, index) => ({
+    id: "zone-cap-" + index, label: "Зона " + (index + 1),
+    task: model.draftTarget(robot, "zone", [100, 100, 200, 200]),
+  })));
+  const selected = card._draft[0], position = clientForRoom(card, 1);
+  card._dropIndex = () => 10;
+  card._mapDown(event(1, position.x, position.y));
+  card._mapMove(event(1, position.x + 30, position.y + 60));
+  card._mapUp(event(1, position.x + 30, position.y + 60));
+  assert.equal(card._draft.length, 10);
+  assert.equal(card._draft.at(-1), selected);
+  assert.equal(model.launchTasks(robot, "vacuum_only", card._draft).length, 10);
 });
 
 test("touch drag of a list handle changes order using stable entry identity", () => {
@@ -645,10 +697,10 @@ test("assistive room clicks add once while pointer follow-up clicks are ignored"
     room.listeners.click({ detail: 1 });
     assert.equal(card._draft.length, 1);
     room.listeners.keydown({ key: "Enter", preventDefault() {} });
-    assert.equal(card._draft.length, 2);
+    assert.equal(card._draft.length, 1);
     card._busy = true;
     room.listeners.click({ detail: 0 });
-    assert.equal(card._draft.length, 2);
+    assert.equal(card._draft.length, 1);
   });
 });
 
@@ -813,9 +865,11 @@ test("zone map, plan and accessible labels stay identical when rooms and zones a
         const id = shape.attributes["data-zone-id"];
         const entry = card._draft.find((item) => item.id === id);
         const row = card._draftRow(entry, card._draft.indexOf(entry));
-        assert.equal(label.textContent, expected.get(id));
+        const ordinal = card._draft.indexOf(entry) + 1;
+        assert.equal(label.textContent, ordinal + " · " + expected.get(id));
+        assert.equal(row.children[1].textContent, String(ordinal));
         assert.equal(row.children[2].children[0].textContent, expected.get(id));
-        assert.ok(shape.attributes["aria-label"].startsWith(expected.get(id) + "."));
+        assert.ok(shape.attributes["aria-label"].startsWith(expected.get(id) + ". Шаг " + ordinal + "."));
         assert.ok(row.children[0].attributes["aria-label"].startsWith("Переместить " + expected.get(id) + "."));
         assert.equal(row.children[3].attributes["aria-label"], "Удалить " + expected.get(id));
       }
@@ -1366,3 +1420,39 @@ for (const dragging of [false, true]) {
     assert.equal(model.launchTasks(card._robot(), "vacuum_only", card._draft)[0].target_type, "all");
   });
 }
+
+
+test("room map labels and list numbers share full draft positions including intervening zones", () => {
+  withDocument(() => {
+    const card = mapController();
+    const zone = { id: "zone-order", label: "Зона 1", task: model.draftTarget(robot, "zone", [100, 250, 150, 275]) };
+    card._draft = [entry(1), zone, entry(2)];
+    card._renderLabels = Card.prototype._renderLabels;
+    card._renderZones = Card.prototype._renderZones;
+    card._els["room-layer"].children = [1, 2].map((id) => ({ ...element(), dataset: { roomId: String(id) } }));
+    const verify = () => {
+      Card.prototype._renderSelection.call(card);
+      for (const [index, selected] of card._draft.entries()) {
+        const row = card._draftRow(selected, index);
+        assert.equal(row.children[1].textContent, String(index + 1));
+        if (selected.task.target_type === "zone") continue;
+        const id = selected.task.segments[0];
+        const path = card._els["room-layer"].children.find((item) => Number(item.dataset.roomId) === id);
+        assert.equal(path.dataset.order, String(index + 1));
+        assert.match(path.attributes["aria-label"], new RegExp("Шаг " + (index + 1) + "\\."));
+        const label = card._els["label-layer"].children.find((item) => Number(item.attributes["data-room-id"]) === id);
+        assert.ok(label, "Selected room label remains visible");
+        assert.equal(label.children.map((span) => span.textContent).join(" "), (index + 1) + " · " + selected.label);
+      }
+      const zoneLabel = card._els["zone-layer"].children[0].children[1];
+      assert.equal(zoneLabel.textContent, (card._draft.indexOf(zone) + 1) + " · Зона 1");
+    };
+    verify();
+    const handle = element(); card._dropIndex = () => 0;
+    card._listDown(event(4, 200, 400), 2, handle);
+    card._listMove(event(4, 200, 480)); card._listUp(event(4, 200, 480));
+    assert.deepEqual(card._draft.map((item) => item.id), [2, 1, "zone-order"]);
+    verify();
+    assert.equal(zone.label, "Зона 1");
+  });
+});

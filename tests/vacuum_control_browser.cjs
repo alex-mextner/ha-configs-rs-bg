@@ -116,13 +116,15 @@ async function verifyLayout() {
 }
 
 async function verifyAccessibleRoomActivation() {
-  const room = page.getByRole("button", { name: "Добавить Кухня в план", exact: true });
+  const room = page.locator('.room-shape[data-room-id="1"]');
+  await room.dispatchEvent("click", { detail: 0 });
   await room.dispatchEvent("click", { detail: 0 });
   assert.deepEqual(await draftIds(), [1]);
   await page.getByRole("button", { name: "Очистить", exact: true }).click();
   for (const key of ["Enter", "Space"]) {
     await room.press(key);
-    assert.deepEqual(await draftIds(), [1], key + " must add one room");
+    await room.press(key);
+    assert.deepEqual(await draftIds(), [1], key + " must keep one room");
     await page.getByRole("button", { name: "Очистить", exact: true }).click();
   }
   evidence.checks.push("Assistive synthesized click and Enter/Space activate each room exactly once");
@@ -153,19 +155,59 @@ async function verifyPinch(cdp) {
   log(evidence.checks.at(-1));
 }
 
+async function verifyMapOrderLabels(stage) {
+  const rows = await page.evaluate(() => {
+    const card = window.fixtureCard, root = card.shadowRoot;
+    return [...root.querySelectorAll(".draft .step")].map((row) => {
+      const entry = card._draft.find((item) => String(item.id) === row.dataset.entryId);
+      const zone = entry.task.target_type === "zone";
+      const id = zone ? entry.id : entry.task.segments[0];
+      const label = root.querySelector(zone ? '.zone-label[data-zone-id="' + id + '"]' : '.map-label[data-room-id="' + id + '"]');
+      const shape = root.querySelector(zone ? '.zone-shape[data-zone-id="' + id + '"]' : '.room-shape[data-room-id="' + id + '"]');
+      return {
+        number: Number(row.querySelector(".number").textContent),
+        name: row.querySelector(".step-copy > div:first-child").textContent,
+        mapText: label ? (zone ? label.textContent : [...label.children].map((span) => span.textContent).join(" ")) : null,
+        accessible: shape?.getAttribute("aria-label"),
+      };
+    });
+  });
+  assert.deepEqual(rows.map((row) => row.number), rows.map((_row, index) => index + 1));
+  for (const row of rows) {
+    assert.equal(row.mapText, row.number + " · " + row.name, stage + ": map and list order must agree");
+    assert.ok(row.accessible.includes(". Шаг " + row.number + "."));
+  }
+  (evidence.sharedMapOrderSnapshots ??= []).push({ stage, rows });
+}
+
 async function verifyOrder(cdp) {
   for (const id of [1, 4]) {
     const center = await roomCenter(id);
     await page.touchscreen.tap(center.x, center.y);
   }
   assert.deepEqual(await draftIds(), [1, 4]);
+  const selected = await roomCenter(1);
+  await page.touchscreen.tap(selected.x, selected.y);
+  assert.deepEqual(await draftIds(), [1, 4], "Repeated native touch tap must not add another cleaning step");
+  await verifyMapOrderLabels("selected rooms");
+  const lastRow = await page.locator(".draft .step").last().boundingBox();
+  await touchDrag(cdp, selected, { x: lastRow.x + lastRow.width / 2, y: lastRow.y + lastRow.height - 2 });
+  assert.deepEqual(await draftIds(), [4, 1], "Dragging a selected map room moves its existing step");
+  await verifyMapOrderLabels("selected map room moved");
   const handles = page.locator(".draft .handle");
+  const moved = await handles.nth(1).boundingBox();
+  const leading = await handles.nth(0).boundingBox();
+  await touchDrag(cdp,
+    { x: moved.x + moved.width / 2, y: moved.y + moved.height / 2 },
+    { x: leading.x + leading.width / 2, y: leading.y + 2 });
+  assert.deepEqual(await draftIds(), [1, 4], "List reorder uses the same two entries and gap semantics");
   const first = await handles.nth(0).boundingBox();
   const second = await handles.nth(1).boundingBox();
   await touchDrag(cdp,
     { x: first.x + first.width / 2, y: first.y + first.height / 2 },
     { x: second.x + second.width / 2, y: second.y + second.height - 2 });
   assert.deepEqual(await draftIds(), [4, 1], "Touch handle reorder must change the submitted order");
+  await verifyMapOrderLabels("list room moved");
   await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
   const source = await roomCenter(2);
   const firstRow = await page.locator(".draft .step").first().boundingBox();
@@ -173,7 +215,8 @@ async function verifyOrder(cdp) {
   assert.deepEqual(await draftIds(), [2, 4, 1], "Map room drop must insert at the chosen position");
   await page.getByRole("button", { name: "＋ Зона", exact: true }).click();
   assert.deepEqual(await draftIds(), [2, 4, 1, "zone"]);
-  evidence.checks.push("Real touch taps, list reorder and map-to-list drop preserve explicit order; Add zone adds one serial target");
+  await verifyMapOrderLabels("new room and zone inserted");
+  evidence.checks.push("Native touch repeated taps stay idempotent, selected map rooms move existing steps, and new map rooms insert at the requested gap");
   log(evidence.checks.at(-1));
   await verifyLayout();
   await screenshot("mobile-ordered-plan.png");
@@ -206,10 +249,12 @@ async function verifyKeyboardZone() {
 
 async function verifyStableZoneNames() {
   const verify = async (expected) => {
-    assert.deepEqual(await page.locator(".zone-label").allTextContents(), expected);
-    const plan = (await page.locator(".draft .step-copy > div:first-child").allTextContents())
-      .filter((label) => label.startsWith("Зона "));
-    assert.deepEqual(plan, expected);
+    const plan = await page.locator(".draft .step").evaluateAll((rows) => rows.map((row) => ({
+      number: row.querySelector(".number").textContent,
+      name: row.querySelector(".step-copy > div:first-child").textContent,
+    })).filter((row) => row.name.startsWith("Зона ")));
+    assert.deepEqual(plan.map((row) => row.name), expected);
+    assert.deepEqual(await page.locator(".zone-label").allTextContents(), plan.map((row) => row.number + " · " + row.name));
     const accessible = await page.locator(".zone-shape").evaluateAll((elements) =>
       elements.map((element) => element.getAttribute("aria-label").split(".")[0]));
     assert.deepEqual(accessible, expected);
@@ -230,6 +275,23 @@ async function verifyStableZoneNames() {
 }
 
 
+
+async function verifyInterleavedZoneOrder() {
+  const zone = page.getByRole("button", { name: "Переместить Зона 3. Используйте стрелки вверх и вниз.", exact: true });
+  await zone.press("ArrowUp");
+  await zone.press("ArrowUp");
+  assert.deepEqual(await draftIds(), [2, "zone", 4, 1]);
+  await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
+  await verifyMapOrderLabels("zone between rooms");
+  await screenshot("mobile-shared-map-order.png");
+  await zone.press("ArrowDown");
+  await zone.press("ArrowDown");
+  assert.deepEqual(await draftIds(), [2, 4, 1, "zone"]);
+  await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
+  await verifyMapOrderLabels("zone moved back");
+  evidence.checks.push("Map labels and accessible order numbers follow the same rendered list positions, including interleaved zones with stable names");
+  log(evidence.checks.at(-1));
+}
 
 async function verifyDraftRebuildCancelsDrag() {
   for (const change of ["remove", "rename"]) {
@@ -778,6 +840,7 @@ async function main() {
   await verifyOrder(cdp);
   await verifyKeyboardZone();
   await verifyStableZoneNames();
+  await verifyInterleavedZoneOrder();
   await verifyDraftRebuildCancelsDrag();
   await verifyZonePreviewRollback();
   await verifyClearCancelsRoomGestures();

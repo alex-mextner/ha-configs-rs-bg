@@ -465,7 +465,9 @@ export class VacuumControlCard extends HTMLElement {
     const labels = [];
     for (const room of this._geometry.rooms) {
       const name = catalog.get(Number(room.segment_id))?.name;
-      const layout = this._roomLabelLayout(room, name, metrics);
+      const ordinal = this._roomDraftIndex(room.segment_id) + 1;
+      const label = name && ordinal ? ordinal + " · " + name : name;
+      const layout = this._roomLabelLayout(room, label, metrics);
       if (!layout || placed.some((other) => this._labelsOverlap(layout.bounds, other))) continue;
       placed.push(layout.bounds);
       labels.push(this._roomLabelNode(room, layout.lines, metrics.font));
@@ -535,7 +537,9 @@ export class VacuumControlCard extends HTMLElement {
 
   _roomLabelNode(room, lines, font) {
     const [x, y] = room.label_point;
-    const label = svgNode("text", { x, y, class: "map-label", "font-size": font });
+    const label = svgNode("text", {
+      x, y, class: "map-label", "font-size": font, "data-room-id": room.segment_id,
+    });
     lines.forEach((line, index) => {
       const span = svgNode("tspan", { x, dy: index ? font * 1.25 : -(lines.length - 1) * font * .625 });
       span.textContent = line;
@@ -545,10 +549,13 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   _renderSelection() {
-    const selected = new Set(this._draft.filter((entry) => targetIsFresh(entry.task, this._robot()))
-      .flatMap((entry) => entry.task.segments ?? []));
     for (const path of this._els["room-layer"].children) {
-      path.dataset.selected = String(selected.has(Number(path.dataset.roomId)));
+      const id = Number(path.dataset.roomId);
+      const ordinal = this._roomDraftIndex(id) + 1;
+      path.dataset.selected = String(ordinal > 0);
+      path.dataset.order = ordinal ? String(ordinal) : "";
+      path.setAttribute("aria-label", ordinal ? this._roomName(id) + ". Шаг " + ordinal +
+        ". Перетащите для изменения порядка." : "Добавить " + this._roomName(id) + " в план");
     }
     this._renderLabels();
     this._renderZones();
@@ -565,6 +572,7 @@ export class VacuumControlCard extends HTMLElement {
       const zone = this._zonePreview?.id === entry.id ? this._zonePreview.zone :
         zoneToMap(entry.task.zone[0], this._calibration);
       const [x0, y0, x1, y1] = zone;
+      const ordinal = entry.readonly ? 0 : this._draft.findIndex((item) => item.id === entry.id) + 1;
       const group = svgNode("g");
       const controls = entry.readonly ? {
         class: "active-zone-shape", "data-active-zone-id": entry.id,
@@ -572,7 +580,7 @@ export class VacuumControlCard extends HTMLElement {
       } : {
         class: "zone-shape", "data-zone-id": entry.id,
         tabindex: "0", role: "button", "aria-pressed": this._activeZone === entry.id,
-        "aria-label": entry.label + ". Стрелки — перемещение, Shift и стрелки — размер.",
+        "aria-label": entry.label + ". Шаг " + ordinal + ". Стрелки — перемещение, Shift и стрелки — размер.",
       };
       const shape = svgNode("rect", {
         x: x0, y: y0, width: x1 - x0, height: y1 - y0, ...controls,
@@ -590,8 +598,10 @@ export class VacuumControlCard extends HTMLElement {
       group.append(shape);
       const label = svgNode("text", {
         x: (x0 + x1) / 2, y: y0 + 18 / pixelScale, class: "zone-label", "font-size": 11 / pixelScale,
+        "data-zone-id": entry.id,
       });
-      label.textContent = entry.label; group.append(label);
+      label.textContent = ordinal ? ordinal + " · " + entry.label : entry.label;
+      group.append(label);
       if (!entry.readonly && this._activeZone === entry.id) {
         [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].forEach(([x, y], corner) => {
           group.append(svgNode("circle", {
@@ -640,12 +650,24 @@ export class VacuumControlCard extends HTMLElement {
     return this._robot()?.rooms?.find((room) => Number(room.id) === Number(id))?.name ?? "Комната";
   }
 
-  _addRoom(id, position = this._draft.length) {
+  _roomDraftIndex(id) {
+    return this._draft.findIndex((entry) => entry.task.target_type === "segments" &&
+      targetIsFresh(entry.task, this._robot()) &&
+      entry.task.segments.some((segment) => Number(segment) === Number(id)));
+  }
+
+  _addRoom(id, position) {
     if (this._busy) return;
     try {
-      this._draft = insertDraft(this._draft, {
-        id: ++entrySequence, label: this._roomName(id), task: draftTarget(this._robot(), "segments", id),
-      }, position);
+      const from = this._roomDraftIndex(id);
+      if (from >= 0) {
+        if (position === undefined) return;
+        this._draft = moveDraft(this._draft, from, position);
+      } else {
+        this._draft = insertDraft(this._draft, {
+          id: ++entrySequence, label: this._roomName(id), task: draftTarget(this._robot(), "segments", id),
+        }, position ?? this._draft.length);
+      }
       this._afterDraftChange();
     } catch (error) { this._message(error.message, true); }
   }
