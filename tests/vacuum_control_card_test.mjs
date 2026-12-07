@@ -1041,3 +1041,31 @@ test("rejected preflight restores rendered zone coordinates before a retry submi
   assert.deepEqual(calls[1].tasks[0].zone[0], stored);
   assert.deepEqual(calls[2].tasks[0].zone[0], stored);
 });
+
+test("map deadline exposes Retry and then reloads the same geometry identity", async (t) => {
+  const card = controller();
+  card._opened = true;
+  let expire, calls = 0, rendered = 0;
+  t.mock.method(globalThis, "setTimeout", (callback) => { expire = callback; return 1; });
+  t.mock.method(globalThis, "clearTimeout", () => {});
+  card._renderMap = () => { rendered += 1; };
+  card._hass.fetchWithAuth = async () => {
+    calls += 1;
+    return calls === 1 ? new Promise(() => {}) : { ok: true, async json() { return mapData; } };
+  };
+  const pending = card._loadMap();
+  assert.equal(card._els["map-message"].textContent, "Карта загружается…");
+  assert.equal(card._els["retry-map"].hidden, true);
+  assert.equal(typeof expire, "function", "Map loading must be bounded");
+  expire();
+  await pending;
+  assert.match(card._els["map-message"].textContent, /дождаться данных карты/);
+  assert.equal(card._els["retry-map"].hidden, false);
+  assert.equal(card._geometry, undefined);
+  card._geometryKey = undefined;
+  await card._loadMap();
+  assert.equal(calls, 2);
+  assert.equal(rendered, 1);
+  assert.equal(card._els["map-note"].hidden, true);
+  assert.equal(card._els["retry-map"].hidden, true);
+});

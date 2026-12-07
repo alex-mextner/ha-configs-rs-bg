@@ -385,6 +385,33 @@ export function calibrationFromGeometry(geometry) {
   };
 }
 
+
+async function readMapData(hass, url) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("Не удалось дождаться данных карты. Повторите загрузку."));
+      controller.abort();
+    }, 15_000);
+  });
+  try {
+    const request = (async () => {
+      if (typeof hass.fetchWithAuth === "function") {
+        const response = await hass.fetchWithAuth(url, { signal: controller.signal });
+        if (!response.ok) invalid("Home Assistant не предоставил данные карты.");
+        return response.json();
+      }
+      if (typeof hass.callApi === "function") return hass.callApi("GET", url.slice(5));
+      invalid("Нет авторизованного подключения к карте.");
+    })();
+    // The deadline also settles a stalled body reader that ignores AbortSignal.
+    return await Promise.race([request, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function loadGeometry(hass, robot) {
   if (!robot?.map_id || !robot.map_mask?.sha256 ||
       !/^\/api\/camera_map_data_proxy\/camera\.[a-z0-9_]+\?saved=true&index=[1-9][0-9]*$/.test(robot.map_data_url || "")) {
@@ -396,18 +423,12 @@ export async function loadGeometry(hass, robot) {
   const identity = `${robot.entity_id}:${robot.map_id}`;
   if (cache.has(identity)) return cache.get(identity);
   const url = `${robot.map_data_url}&v=${encodeURIComponent(robot.map_id)}`;
-  const promise = (async () => {
-    let data;
-    if (typeof hass.fetchWithAuth === "function") {
-      const response = await hass.fetchWithAuth(url);
-      if (!response.ok) invalid("Home Assistant не предоставил данные карты.");
-      data = await response.json();
-    } else if (typeof hass.callApi === "function") data = await hass.callApi("GET", url.slice(5));
-    else invalid("Нет авторизованного подключения к карте.");
-    return geometryFromMapData(data, robot);
-  })();
+  const promise = readMapData(hass, url).then((data) => geometryFromMapData(data, robot));
   cache.set(identity, promise);
   while (cache.size > 8) cache.delete(cache.keys().next().value);
   try { return await promise; }
-  catch (error) { cache.delete(identity); throw error; }
+  catch (error) {
+    if (cache.get(identity) === promise) cache.delete(identity);
+    throw error;
+  }
 }

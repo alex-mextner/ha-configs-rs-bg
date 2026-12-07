@@ -114,3 +114,74 @@ test("authorized saved-map requests are cached by verified map identity without 
   await map.loadGeometry(hass,{...robot,map_id:"7:mask-b"});assert.equal(calls,2);
   await assert.rejects(map.loadGeometry(hass,{...robot,map_data_url:"https://elsewhere.invalid/"}));
 });
+
+for (const phase of ["response", "body"]) {
+  test("map read deadline aborts a stalled " + phase + " and allows the same map to recover", async (t) => {
+    const { robot, data } = fixture();
+    let expire, timerClears = 0, calls = 0, bodyReads = 0, firstSignal;
+    t.mock.method(globalThis, "setTimeout", (callback, milliseconds) => {
+      assert.ok(milliseconds > 0 && milliseconds <= 30000);
+      expire = callback;
+      return 1;
+    });
+    t.mock.method(globalThis, "clearTimeout", () => { timerClears += 1; });
+    const never = new Promise(() => {});
+    const hass = { connection: {}, async fetchWithAuth(_url, options) {
+      calls += 1;
+      if (calls === 1) {
+        firstSignal = options?.signal;
+        if (phase === "response") return never;
+        return { ok: true, json() { bodyReads += 1; return never; } };
+      }
+      return { ok: true, async json() { return data; } };
+    } };
+    const first = map.loadGeometry(hass, robot);
+    const shared = map.loadGeometry(hass, robot);
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    assert.equal(typeof expire, "function", "Every map read must have a bounded deadline");
+    if (phase === "body") assert.equal(bodyReads, 1);
+    const rejected = Promise.all([
+      assert.rejects(first, /дождаться данных карты/),
+      assert.rejects(shared, /дождаться данных карты/),
+    ]);
+    expire();
+    await rejected;
+    assert.equal(firstSignal.aborted, true);
+    assert.equal(timerClears, 1);
+    const recovered = await map.loadGeometry(hass, robot);
+    assert.equal(recovered.rooms.length, robot.rooms.length);
+    assert.equal(calls, 2);
+    assert.equal(timerClears, 2);
+    assert.equal(await map.loadGeometry(hass, robot), recovered);
+    assert.equal(calls, 2);
+  });
+}
+
+test("an older map deadline cannot evict a newer verified request with the same key", async (t) => {
+  const { robot, data } = fixture();
+  const callbacks = new Map();
+  let timerId = 0, calls = 0;
+  t.mock.method(globalThis, "setTimeout", (callback) => {
+    callbacks.set(++timerId, callback);
+    return timerId;
+  });
+  t.mock.method(globalThis, "clearTimeout", (id) => callbacks.delete(id));
+  const hass = { connection: {}, async fetchWithAuth() {
+    calls += 1;
+    return calls === 1 ? new Promise(() => {}) : { ok: true, async json() { return data; } };
+  } };
+  const stalled = map.loadGeometry(hass, robot);
+  const expireOld = callbacks.get(1);
+  assert.equal(typeof expireOld, "function");
+  const rejected = assert.rejects(stalled, /дождаться данных карты/);
+  for (let index = 0; index < 8; index += 1) {
+    await map.loadGeometry(hass, { ...robot, map_id: "7:other-" + index });
+  }
+  const current = await map.loadGeometry(hass, robot);
+  assert.equal(calls, 10);
+  expireOld();
+  await rejected;
+  assert.equal(await map.loadGeometry(hass, robot), current);
+  assert.equal(calls, 10);
+});
