@@ -796,3 +796,47 @@ test("a later robot in a serial queue waits until the authoritative owner advanc
     assert.equal(cards[0]._els["active-section"].hidden, true);
   });
 });
+
+
+test("zone map, plan and accessible labels stay identical when rooms and zones are reordered", () => {
+  withDocument(() => {
+    const card = mapController();
+    card._addRoom(1); card._addZone(); card._addRoom(2); card._addZone();
+    const zones = card._draft.filter((item) => item.task.target_type === "zone");
+    const expected = new Map(zones.map((item) => [item.id, item.label]));
+    assert.deepEqual([...expected.values()], ["Зона 1", "Зона 2"]);
+    const verify = () => {
+      Card.prototype._renderZones.call(card);
+      for (const group of card._els["zone-layer"].children) {
+        const [shape, label] = group.children;
+        const id = Number(shape.attributes["data-zone-id"]);
+        const entry = card._draft.find((item) => item.id === id);
+        const row = card._draftRow(entry, card._draft.indexOf(entry));
+        assert.equal(label.textContent, expected.get(id));
+        assert.equal(row.children[2].children[0].textContent, expected.get(id));
+        assert.ok(shape.attributes["aria-label"].startsWith(expected.get(id) + "."));
+        assert.ok(row.children[0].attributes["aria-label"].startsWith("Переместить " + expected.get(id) + "."));
+        assert.equal(row.children[3].attributes["aria-label"], "Удалить " + expected.get(id));
+      }
+    };
+    verify();
+    const row = card._draftRow(zones[1], 3);
+    row.children[0].listeners.keydown({ key: "ArrowUp", preventDefault() {} });
+    assert.equal(card._draft[2].id, zones[1].id);
+    verify();
+  });
+});
+
+test("deleting the first zone and adding another preserves unique stable zone names", () => {
+  withDocument(() => {
+    const card = mapController();
+    card._addZone(); card._addZone();
+    const first = card._draft[0], survivor = card._draft[1];
+    card._draftRow(first, 0).children[3].listeners.click();
+    card._addZone();
+    assert.equal(card._draft[0].id, survivor.id);
+    assert.equal(card._draft[0].label, "Зона 2");
+    assert.equal(card._draft[1].label, "Зона 3");
+    assert.equal(new Set(card._draft.map((item) => item.label)).size, card._draft.length);
+  });
+});

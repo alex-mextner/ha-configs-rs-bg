@@ -55,6 +55,7 @@ export class VacuumControlCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._draft = [];
+    this._zoneSequence = 0;
     this._robots = [];
     this._busy = false;
     this._pointers = new Map();
@@ -526,7 +527,7 @@ export class VacuumControlCard extends HTMLElement {
     const pixelScale = fit.width / this._geometry.width * this._view.scale;
     if (!Number.isFinite(pixelScale) || pixelScale <= 0) return;
     const nodes = [];
-    this._draft.forEach((entry, index) => {
+    this._draft.forEach((entry) => {
       if (entry.task.target_type !== "zone" || !targetIsFresh(entry.task, this._robot())) return;
       const zone = this._zonePreview?.id === entry.id ? this._zonePreview.zone :
         zoneToMap(entry.task.zone[0], this._calibration);
@@ -550,7 +551,7 @@ export class VacuumControlCard extends HTMLElement {
       const label = svgNode("text", {
         x: (x0 + x1) / 2, y: y0 + 18 / pixelScale, class: "zone-label", "font-size": 11 / pixelScale,
       });
-      label.textContent = "Зона · " + (index + 1); group.append(label);
+      label.textContent = entry.label; group.append(label);
       if (this._activeZone === entry.id) {
         [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].forEach(([x, y], corner) => {
           group.append(svgNode("circle", {
@@ -618,12 +619,14 @@ export class VacuumControlCard extends HTMLElement {
       const x = Math.max(0, Math.min(width - w, this._view.x + width / this._view.scale / 2 - w / 2));
       const y = Math.max(0, Math.min(height - h, this._view.y + height / this._view.scale / 2 - h / 2));
       const zone = zoneToVacuum([x, y, x + w, y + h], this._calibration);
+      const zoneNumber = (this._zoneSequence ?? 0) + 1;
       const entry = {
         id: ++entrySequence,
-        label: "Зона " + (1 + this._draft.filter((item) => item.task.target_type === "zone").length),
+        label: "Зона " + zoneNumber,
         task: draftTarget(this._robot(), "zone", zone),
       };
       this._draft = insertDraft(this._draft, entry);
+      this._zoneSequence = zoneNumber;
       this._activeZone = entry.id;
       this._afterDraftChange();
       this._message("Перетащите зону или её углы. На клавиатуре: стрелки — перемещение, Shift и стрелки — размер.");

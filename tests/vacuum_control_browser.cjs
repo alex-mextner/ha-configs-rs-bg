@@ -204,6 +204,31 @@ async function verifyKeyboardZone() {
   log(evidence.checks.at(-1));
 }
 
+async function verifyStableZoneNames() {
+  const verify = async (expected) => {
+    assert.deepEqual(await page.locator(".zone-label").allTextContents(), expected);
+    const plan = (await page.locator(".draft .step-copy > div:first-child").allTextContents())
+      .filter((label) => label.startsWith("Зона "));
+    assert.deepEqual(plan, expected);
+    const accessible = await page.locator(".zone-shape").evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("aria-label").split(".")[0]));
+    assert.deepEqual(accessible, expected);
+  };
+  await verify(["Зона 1"]);
+  await page.getByRole("button", { name: "＋ Зона", exact: true }).click();
+  await verify(["Зона 1", "Зона 2"]);
+  await page.getByRole("button", { name: "Переместить Зона 2. Используйте стрелки вверх и вниз.", exact: true }).press("ArrowUp");
+  await verify(["Зона 2", "Зона 1"]);
+  await page.getByRole("button", { name: "Удалить Зона 1", exact: true }).click();
+  await page.getByRole("button", { name: "＋ Зона", exact: true }).click();
+  await verify(["Зона 2", "Зона 3"]);
+  await page.getByRole("button", { name: "Удалить Зона 2", exact: true }).click();
+  await verify(["Зона 3"]);
+  await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
+  evidence.checks.push("Zone names stay identical across map, plan and accessible controls after reorder, deletion and replacement");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySuctionFallback() {
   const levels = await page.evaluate(() => {
     const previous = [...window.fixtureRobot.suction_levels];
@@ -367,6 +392,7 @@ async function main() {
   await verifyPinch(cdp);
   await verifyOrder(cdp);
   await verifyKeyboardZone();
+  await verifyStableZoneNames();
   await verifySuctionFallback();
   await verifyTerminalQueueResults();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
