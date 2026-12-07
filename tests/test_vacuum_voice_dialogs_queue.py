@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from runpy import run_path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 fixture = run_path(str(Path(__file__).with_name("test_vacuum_voice_engine.py")))
 
@@ -37,6 +40,11 @@ class DialogsQueueTests(unittest.IsolatedAsyncioTestCase):
         async def command(text: str, robots: tuple, **scope: str) -> dict:
             self.scopes.append(dict(scope))
             command, preview = self.module.voice_preview(text)
+            if (
+                not preview
+                and " ".join(self.core.tokens(command)) in self.core.STATUS_COMMANDS
+            ):
+                return {"ok": True, "message": self.engine.message}
             cancelling, explicit = self.core.cancellation_target(command, robots)
             if cancelling and not preview:
                 return await self.engine.cancel_and_wait(
@@ -163,6 +171,108 @@ class DialogsQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"], result)
         self.assertNotEqual(result["accepted_queue_id"], queue_id)
         self.assertEqual(self.engine.current.robot_entity_id, "vacuum.second")
+
+    async def _start_replacement(self) -> dict:
+        tasks = self.core.plan_text(
+            "Федор убери спальню затем Федор помой кладовку", self.backend.robots
+        )
+        result = await self.engine.submit(tasks, dry_run=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(self.engine.tasks), 2)
+        return self.engine.snapshot()
+
+    async def _assert_lost_scope_refused(self, message_id: int) -> None:
+        before = self.engine.snapshot()
+        callback_count = len(self.scopes)
+        request = self.payload("отмени очередь", message_id)
+        first = await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        self.assertEqual(self.engine.snapshot(), before)
+        self.assertEqual(len(self.scopes), callback_count)
+        self.assertEqual(await self.dialogs.handle(request), first)
+        self.assertEqual(self.engine.snapshot(), before)
+        self.assertEqual(len(self.scopes), callback_count)
+
+    async def _after_successful_cancel(self, *, intervening_status: bool) -> None:
+        await self._start_owned_queue()
+        await self.dialogs.handle(self.payload("отмени очередь", 2))
+        self.assertEqual(self.dialogs.contexts, {})
+        await self._start_replacement()
+        message_id = 3
+        if intervening_status:
+            await self.dialogs.handle(self.payload("статус", message_id))
+            self.assertEqual(self.dialogs.last_request["status"], "complete")
+            message_id += 1
+        await self._assert_lost_scope_refused(message_id)
+
+    async def test_cancelled_session_cannot_cancel_a_replacement(self) -> None:
+        await self._after_successful_cancel(intervening_status=False)
+
+    async def test_status_after_cancel_does_not_restore_global_scope(self) -> None:
+        await self._after_successful_cancel(intervening_status=True)
+
+    async def _after_expiry(self, *, status_around_expiry: bool) -> None:
+        clock = [1000.0]
+        local_time = SimpleNamespace(
+            monotonic=lambda: clock[0], strftime=time.strftime, gmtime=time.gmtime
+        )
+        with patch.object(self.module, "time", local_time):
+            old = await self._start_owned_queue()
+            await self.engine.cancel_and_wait(accepted_queue_id=old)
+            before = await self._start_replacement()
+            clock[0] = 1299.0
+            message_id = 2
+            if status_around_expiry:
+                await self.dialogs.handle(self.payload("статус", message_id))
+                self.assertEqual(self.dialogs.last_request["status"], "complete")
+                message_id += 1
+            await self.dialogs.handle(self.payload("отмени очередь", message_id))
+            self.assertEqual(self.dialogs.last_request["status"], "rejected")
+            self.assertEqual(self.scopes[-1], {"accepted_queue_id": old})
+            self.assertEqual(self.engine.snapshot(), before)
+            message_id += 1
+            clock[0] = 1301.0
+            if status_around_expiry:
+                await self.dialogs.handle(self.payload("статус", message_id))
+                self.assertEqual(self.dialogs.last_request["status"], "complete")
+                message_id += 1
+            await self._assert_lost_scope_refused(message_id)
+
+    async def test_expired_session_cannot_cancel_a_replacement(self) -> None:
+        await self._after_expiry(status_around_expiry=False)
+
+    async def test_status_around_expiry_does_not_restore_global_scope(self) -> None:
+        await self._after_expiry(status_around_expiry=True)
+
+    async def test_fresh_generic_invocation_retains_global_cancel(self) -> None:
+        await self._start_owned_queue()
+        await self.dialogs.handle(self.payload("отмени очередь", 2))
+        await self._start_replacement()
+        request = self.payload("отмени очередь", 0, launch=True)
+        request["session"]["session_id"] = "new-global-session"
+        request["request"]["original_utterance"] = "Попроси пылесос отмени очередь"
+        await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "complete")
+        self.assertEqual(self.scopes[-1], {})
+        self.assertEqual(self.engine.status, "cancelled")
+        self.assertEqual(self.engine.tasks, [])
+
+    async def test_expired_session_can_explicitly_name_the_replacement_robot(
+        self,
+    ) -> None:
+        clock = [1000.0]
+        local_time = SimpleNamespace(
+            monotonic=lambda: clock[0], strftime=time.strftime, gmtime=time.gmtime
+        )
+        with patch.object(self.module, "time", local_time):
+            old = await self._start_owned_queue()
+            await self.engine.cancel_and_wait(accepted_queue_id=old)
+            await self._start_replacement()
+            clock[0] = 1301.0
+            await self.dialogs.handle(self.payload("Федор отмени очередь", 2))
+            self.assertEqual(self.dialogs.last_request["status"], "complete")
+            self.assertEqual(self.engine.status, "cancelled")
+            self.assertEqual(self.engine.tasks, [])
 
 
 if __name__ == "__main__":

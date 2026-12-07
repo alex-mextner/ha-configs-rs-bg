@@ -156,6 +156,7 @@ class _Conversation:
     selected_message_id: int
     accepted_queue_id: str | None = None
     accepted_message_id: int = -1
+    global_cancel_allowed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,7 +334,10 @@ class Dialogs:
             self._next_conversation_id += 1
             self.contexts[session_key] = (
                 _Conversation(
-                    self._next_conversation_id, entity_id, session["message_id"]
+                    self._next_conversation_id,
+                    entity_id,
+                    session["message_id"],
+                    global_cancel_allowed=new_session,
                 ),
                 now,
             )
@@ -358,6 +362,17 @@ class Dialogs:
         command, _preview = voice_preview(text)
         cancelling, explicit_entity_id = cancellation_target(command, robots)
         if cancelling:
+            if (
+                not scope.preview
+                and explicit_entity_id is None
+                and conversation.robot_entity_id is None
+                and conversation.accepted_queue_id is None
+                and not conversation.global_cancel_allowed
+            ):
+                fail(
+                    "missing_cancel_scope",
+                    "Назовите пылесос, очередь которого нужно отменить.",
+                )
             if explicit_entity_id is None and continue_prompt:
                 if not scope.preview and conversation.accepted_queue_id:
                     return command, replace(
