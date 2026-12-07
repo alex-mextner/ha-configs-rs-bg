@@ -359,7 +359,7 @@ export class VacuumControlCard extends HTMLElement {
     const robot = this._robot();
     const levels = robot?.suction_levels ?? [];
     if (this._suction === undefined) {
-      this._suction = levels.includes(robot?.suction_level) ? robot.suction_level : "";
+      this._suction = "";
     } else if (this._suction && !levels.includes(this._suction)) {
       this._suction = "";
     }

@@ -665,6 +665,7 @@ function withDocument(action) {
 test("lost suction capabilities fall back to current power without blocking either launch", () => {
   withDocument(() => {
     const card = controller();
+    card._suction = "standard";
     card._updatePower();
     assert.equal(card._suction, "standard");
     card._robots[0].suction_levels = [];
@@ -1455,4 +1456,35 @@ test("room map labels and list numbers share full draft positions including inte
     verify();
     assert.equal(zone.label, "Зона 1");
   });
+});
+
+
+test("untouched popup power stays current through HA updates and omits suction from Dry requests", async () => {
+  for (const draft of [[], [entry(1), entry(2)]]) {
+    const card = controller(); card._draft = draft;
+    withDocument(() => card._updatePower());
+    assert.equal(card._els.suction.value, "");
+    card._robots[0].suction_level = "quiet";
+    withDocument(() => card._updatePower());
+    assert.equal(card._els.suction.value, "");
+    const requests = [];
+    card._call = async (_service, data) => { requests.push(structuredClone(data)); return { ok: true }; };
+    await card._submit("vacuum_only");
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests.map((request) => request.dry_run), [true, false]);
+    assert.ok(requests.every((request) => request.tasks.every((task) => !Object.hasOwn(task, "suction_level"))));
+  }
+});
+
+test("an explicit popup power choice survives HA updates and stays explicit in Dry requests", async () => {
+  const card = controller();
+  card._suction = "quiet";
+  card._robots[0].suction_level = "strong";
+  withDocument(() => card._updatePower());
+  assert.equal(card._els.suction.value, "quiet");
+  const requests = [];
+  card._call = async (_service, data) => { requests.push(structuredClone(data)); return { ok: true }; };
+  await card._submit("vacuum_only");
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((request) => request.tasks.every((task) => task.suction_level === "quiet")));
 });

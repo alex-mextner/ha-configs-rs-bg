@@ -541,14 +541,56 @@ async function verifyResetCancelsZoneGesture() {
   log(evidence.checks.at(-1));
 }
 
+async function verifyUntouchedPower() {
+  const power = page.getByRole("combobox", { name: "Мощность", exact: true });
+  assert.equal(await power.inputValue(), "", "An untouched popup must use current native power");
+  await page.evaluate(() => {
+    window.powerChoiceService = window.fixtureHass.callWS;
+    window.powerChoiceCalls = [];
+    window.fixtureHass.callWS = async (request) => {
+      window.powerChoiceCalls.push(structuredClone(request));
+      return { response: { ok: true, message: "Synthetic power-choice check" } };
+    };
+  });
+  try {
+    for (const choice of ["", "quiet"]) {
+      if (choice) await power.selectOption(choice);
+      await page.evaluate(() => {
+        window.powerChoiceCalls = [];
+        window.fixtureCard.hass = window.fixtureHass;
+      });
+      assert.equal(await power.inputValue(), choice, "HA refresh must preserve user power intent");
+      await page.getByRole("button", { name: "Сухая", exact: true }).click();
+      await page.waitForFunction(() => !window.fixtureCard._busy && window.powerChoiceCalls.length === 2);
+      const requests = await page.evaluate(() => window.powerChoiceCalls.map((request) => request.service_data));
+      assert.deepEqual(requests.map((request) => request.dry_run), [true, false]);
+      for (const request of requests) {
+        assert.ok(request.tasks.length > 0);
+        assert.ok(request.tasks.every((task) => choice ? task.suction_level === choice : !Object.hasOwn(task, "suction_level")));
+      }
+      (evidence.powerChoiceRequests ??= []).push({ choice: choice || "current", requests });
+    }
+  } finally {
+    await power.selectOption("");
+    await page.evaluate(() => {
+      window.fixtureHass.callWS = window.powerChoiceService;
+      delete window.powerChoiceService; delete window.powerChoiceCalls;
+      window.fixtureCard._message("");
+    });
+  }
+  evidence.checks.push("Untouched native Dry clicks omit suction in both synthetic requests; an explicitly chosen power stays explicit across HA refresh");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySuctionFallback() {
+  const power = page.getByRole("combobox", { name: "Мощность", exact: true });
+  await power.selectOption("standard");
   const levels = await page.evaluate(() => {
     const previous = [...window.fixtureRobot.suction_levels];
     window.fixtureRobot.suction_levels = [];
     window.fixtureCard.hass = window.fixtureHass;
     return previous;
   });
-  const power = page.getByRole("combobox", { name: "Мощность", exact: true });
   assert.equal(await power.inputValue(), "");
   assert.equal(await power.isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "Сухая", exact: true }).isEnabled(), true);
@@ -835,6 +877,7 @@ async function main() {
   await verifyLayout();
   await screenshot("mobile-empty-plan.png");
   const cdp = await context.newCDPSession(page);
+  await verifyUntouchedPower();
   await verifyAccessibleRoomActivation();
   await verifyPinch(cdp);
   await verifyOrder(cdp);
