@@ -185,3 +185,35 @@ test("an older map deadline cannot evict a newer verified request with the same 
   assert.equal(await map.loadGeometry(hass, robot), current);
   assert.equal(calls, 10);
 });
+
+test("verified map retry bypasses an immutable rejected HTTP response at the same URL", async () => {
+  const { robot, data } = fixture();
+  const changed = structuredClone(data);
+  changed.size[7] = 90;
+  let networkPayload = changed;
+  const httpCache = new Map(), requests = [];
+  const hass = { connection: {}, async fetchWithAuth(url, options = {}) {
+    requests.push({ url, cache: options.cache });
+    let payload = networkPayload;
+    if (options.cache !== "no-store") {
+      if (httpCache.has(url)) payload = httpCache.get(url);
+      else httpCache.set(url, payload);
+    }
+    return { ok: true, async json() { return structuredClone(payload); } };
+  } };
+  await assert.rejects(map.loadGeometry(hass, robot), /Карта обновилась/);
+  networkPayload = data;
+  const recovered = await map.loadGeometry(hass, robot);
+  assert.equal(recovered.rooms.length, robot.rooms.length);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, requests[1].url);
+  assert.ok(requests.every((request) => request.cache === "no-store"));
+});
+
+test("verified map reads reject an API fallback without request cache and abort controls", async () => {
+  const { robot, data } = fixture();
+  let apiCalls = 0;
+  const hass = { connection: {}, async callApi() { apiCalls += 1; return data; } };
+  await assert.rejects(map.loadGeometry(hass, robot), /авторизованного подключения к карте/);
+  assert.equal(apiCalls, 0);
+});

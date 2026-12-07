@@ -387,6 +387,7 @@ export function calibrationFromGeometry(geometry) {
 
 
 async function readMapData(hass, url) {
+  if (typeof hass.fetchWithAuth !== "function") invalid("Нет авторизованного подключения к карте.");
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((_, reject) => {
@@ -397,13 +398,11 @@ async function readMapData(hass, url) {
   });
   try {
     const request = (async () => {
-      if (typeof hass.fetchWithAuth === "function") {
-        const response = await hass.fetchWithAuth(url, { signal: controller.signal });
-        if (!response.ok) invalid("Home Assistant не предоставил данные карты.");
-        return response.json();
-      }
-      if (typeof hass.callApi === "function") return hass.callApi("GET", url.slice(5));
-      invalid("Нет авторизованного подключения к карте.");
+      const response = await hass.fetchWithAuth(url, {
+        signal: controller.signal, cache: "no-store",
+      });
+      if (!response.ok) invalid("Home Assistant не предоставил данные карты.");
+      return response.json();
     })();
     // The deadline also settles a stalled body reader that ignores AbortSignal.
     return await Promise.race([request, deadline]);
