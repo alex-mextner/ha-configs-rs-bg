@@ -537,11 +537,117 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                 original_utterance="Попроси Бориса отмени очередь",
             )
             response = await dialogs.handle(payload)
-            self.assertEqual(response["response"]["text"], "Очередь пуста.")
-            self.assertEqual(router.engine.generation, generation + 1)
+            self.assertIn("нет очереди", response["response"]["text"])
+            self.assertEqual(router.engine.generation, generation)
             self.assertEqual(self.calls, [])
         finally:
             dialogs.close()
+
+    async def test_named_voice_cancel_preserves_another_robots_active_queue(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        from custom_components.vacuum_voice.dialogs import Dialogs
+
+        router = self.hass.data["vacuum_voice"]
+        accepted = await self.call("execute", {"text": "Борис пропылесось кухню"})
+        self.assertTrue(accepted["ok"], accepted)
+        robots = router.backend.catalog()
+        robots += (replace(robots[0], entity_id="vacuum.other", name="Федор"),)
+        dialogs = Dialogs("test-skill", {"owner"}, router.voice, catalog=lambda: robots)
+        payload = {
+            "version": "1.0",
+            "session": {
+                "skill_id": "test-skill",
+                "session_id": "scoped-cancel",
+                "message_id": 1,
+                "new": True,
+                "user": {"user_id": "owner"},
+            },
+            "request": {
+                "type": "SimpleUtterance",
+                "command": "отмени очередь",
+                "original_utterance": "Попроси Федора сделать отмени очередь",
+            },
+        }
+        before = router.engine.snapshot()
+        generation = router.engine.generation
+        dispatched = list(self.calls)
+        try:
+            await dialogs.handle(payload)
+            for command in ("Федор отмени очередь", "отмени очередь Федора"):
+                result = await router.voice(command, robots)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(router.engine.snapshot(), before)
+                self.assertEqual(router.engine.generation, generation)
+                self.assertEqual(self.calls, dispatched)
+            payload["session"]["message_id"] = 2
+            payload["request"]["original_utterance"] = (
+                "Попроси Бориса сделать отмени очередь"
+            )
+            await dialogs.handle(payload)
+            self.assertEqual(router.engine.tasks, [])
+            self.assertEqual(router.engine.generation, generation + 1)
+            self.assertEqual(self.calls, dispatched)
+        finally:
+            dialogs.close()
+
+    async def test_scoped_cancel_service_preserves_other_queue_and_global_cancels(
+        self,
+    ) -> None:
+        router = self.hass.data["vacuum_voice"]
+        accepted = await self.call("execute", {"text": "Борис пропылесось кухню"})
+        self.assertTrue(accepted["ok"], accepted)
+        before = router.engine.snapshot()
+        generation = router.engine.generation
+        dispatched = list(self.calls)
+        scoped = await self.call("cancel", {"robot_entity_id": "vacuum.other"})
+        self.assertTrue(scoped["ok"], scoped)
+        self.assertEqual(router.engine.snapshot(), before)
+        self.assertEqual(router.engine.generation, generation)
+        global_result = await self.call("cancel", {})
+        self.assertEqual(global_result["status"], "cancelled")
+        self.assertEqual(router.engine.tasks, [])
+        self.assertEqual(self.calls, dispatched)
+
+    async def test_dialogs_webhook_denies_missing_command_and_button_payload(
+        self,
+    ) -> None:
+        from custom_components.vacuum_voice.dialogs import Dialogs
+
+        router = self.hass.data["vacuum_voice"]
+        router.dialogs = Dialogs(
+            "test-skill", {"owner"}, router.voice, catalog=router.backend.catalog
+        )
+        generation = router.engine.generation
+        for utterance in (
+            {"type": "SimpleUtterance"},
+            {"type": "ButtonPressed", "payload": {"command": "отмени очередь"}},
+            {"type": "ButtonPressed", "command": "отмени очередь"},
+        ):
+            with self.subTest(utterance=utterance):
+                body = json.dumps(
+                    {
+                        "version": "1.0",
+                        "session": {
+                            "skill_id": "test-skill",
+                            "session_id": "validation",
+                            "message_id": 1,
+                            "user": {"user_id": "owner"},
+                        },
+                        "request": utterance,
+                    }
+                ).encode()
+                request = SimpleNamespace(
+                    content_type="application/json",
+                    content_length=len(body),
+                    read=AsyncMock(return_value=body),
+                )
+                response = await router.webhook(self.hass, "test-only", request)
+                self.assertEqual(response.status, 403)
+                self.assertEqual(router.engine.generation, generation)
+                self.assertEqual(self.calls, [])
 
     async def test_activation_snapshot_keeps_live_map_preflight(self) -> None:
         from custom_components.vacuum_voice.dialogs import Dialogs

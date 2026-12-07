@@ -607,6 +607,32 @@ def activation_target(
     return words, action
 
 
+def activation_robot(text: str, robots: tuple[Robot, ...]) -> Robot:
+    """Resolve a validated robot or floor selector without constructing a clean task."""
+    words, _action = activation_target(text, robots)
+    clause = Clause(words, "vacuum_only", set(), _mentions(words, robots), set())
+    return _select_robot(clause, robots, None)
+
+
+def cancellation_target(
+    text: str, robots: tuple[Robot, ...]
+) -> tuple[bool, str | None]:
+    """Retain an explicit robot selector; only a bare cancellation is global."""
+    words = tokens(text)
+    for command in CANCEL_COMMANDS:
+        action = tokens(command)
+        if words == action:
+            return True, None
+        if words[: len(action)] == action:
+            target = words[len(action) :]
+        elif words[-len(action) :] == action:
+            target = words[: -len(action)]
+        else:
+            continue
+        return True, activation_robot(" ".join(target), robots).entity_id
+    return False, None
+
+
 def has_robot_target(text: str, robots: tuple[Robot, ...]) -> bool:
     """Recognize an explicit catalog robot without inventing a session default."""
     return any(

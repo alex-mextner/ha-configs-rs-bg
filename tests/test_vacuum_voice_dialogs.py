@@ -83,6 +83,28 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 await self.dialogs.handle(data)
         self.assertEqual(self.calls, [])
 
+    async def test_missing_command_and_button_payload_are_denied_without_dispatch(
+        self,
+    ) -> None:
+        await self.dialogs.handle(self.payload)
+        observed = self.dialogs.last_request
+        requests = dict(self.dialogs.requests)
+        malformed = (
+            {"type": "SimpleUtterance"},
+            {"type": "ButtonPressed", "payload": {"command": "отмени очередь"}},
+            {"type": "ButtonPressed", "command": "отмени очередь"},
+        )
+        for index, request in enumerate(malformed, 2):
+            with self.subTest(request=request):
+                payload = deepcopy(self.payload)
+                payload["session"]["message_id"] = index
+                payload["request"] = request
+                with self.assertRaises(self.module.DialogsDeniedError):
+                    await self.dialogs.handle(payload)
+                self.assertEqual(self.calls, ["убери кухню"])
+                self.assertIs(self.dialogs.last_request, observed)
+                self.assertEqual(self.dialogs.requests, requests)
+
     async def test_activation_keeps_catalog_robot_when_rooms_have_same_name(
         self,
     ) -> None:
@@ -249,7 +271,8 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 command=command, original_utterance=f"Попроси Бориса {command}"
             )
             await self.dialogs.handle(self.payload)
-            self.assertEqual(self.calls[-1], command)
+            expected = command if command == "статус" else f"бориса {command}"
+            self.assertEqual(self.calls[-1], expected)
             self.payload["request"]["original_utterance"] = f"Попроси Федора {command}"
             with self.assertRaises(self.module.DialogsDeniedError):
                 await self.dialogs.handle(self.payload)
@@ -719,6 +742,119 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.module.voice_preview(self.calls[-1])[1])
                 self.assertNotEqual(self.calls[-1], command)
 
+    async def test_retry_does_not_replace_a_newer_rejected_observation(self) -> None:
+        updates = []
+        self.dialogs.on_update = lambda: updates.append(
+            deepcopy(self.dialogs.last_request)
+        )
+        original = deepcopy(self.payload)
+        accepted = await self.dialogs.handle(original)
+        newer = deepcopy(self.payload)
+        newer["session"].update(new=True, message_id=2)
+        newer["request"].update(
+            original_utterance="Попроси неизвестного робота убери кухню"
+        )
+        await self.dialogs.handle(newer)
+        rejected = self.dialogs.last_request
+        self.assertEqual(rejected["status"], "rejected")
+        published = len(updates)
+        self.assertEqual(await self.dialogs.handle(original), accepted)
+        self.assertIs(self.dialogs.last_request, rejected)
+        self.assertEqual(len(updates), published)
+        self.assertEqual(self.calls, ["убери кухню"])
+
+    async def test_later_named_step_keeps_the_remembered_first_robot(self) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Запусти навык Пылесос Борис"
+        )
+        await self.dialogs.handle(self.payload)
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(
+            command="сначала убери кухню затем Федор помой гостиную"
+        )
+        await self.dialogs.handle(self.payload)
+        tasks = core.plan_text(self.calls[-1], self.robots)
+        self.assertEqual(
+            [
+                (task.robot_entity_id, task.segments, task.cleaning_mode)
+                for task in tasks
+            ],
+            [
+                ("vacuum.first", (1,), "vacuum_only"),
+                ("vacuum.second", (9,), "vacuum_and_mop"),
+            ],
+        )
+
+    async def test_pending_selector_rejects_renamed_removed_or_reassigned_robot(
+        self,
+    ) -> None:
+        original = self.robots
+        catalogs = (
+            (replace(original[0], name="Иван"), original[1]),
+            (original[1],),
+            (replace(original[0], name="Иван"), replace(original[1], name="Борис")),
+        )
+        for index, catalog in enumerate(catalogs):
+            with self.subTest(index=index):
+                self.robots = original
+                self.payload["session"].update(
+                    new=True, message_id=0, session_id=f"stable-{index}"
+                )
+                self.payload["request"].update(
+                    command="", original_utterance="Запусти навык Пылесос Борис"
+                )
+                await self.dialogs.handle(self.payload)
+                self.robots = catalog
+                self.payload["session"].update(new=False, message_id=1)
+                self.payload["request"].update(
+                    command="в гостиной", original_utterance="в гостиной"
+                )
+                await self.dialogs.handle(self.payload)
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.dialogs.last_request["status"], "rejected")
+                self.assertEqual(self.dialogs.last_request["code"], "selection_changed")
+
+    async def test_pending_floor_selector_cannot_move_to_another_robot(self) -> None:
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Запусти навык Пылесос на первом этаже"
+        )
+        await self.dialogs.handle(self.payload)
+        self.robots = (
+            replace(self.robots[0], floor="Второй этаж"),
+            replace(self.robots[1], floor="Первый этаж"),
+        )
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(command="в гостиной")
+        await self.dialogs.handle(self.payload)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.dialogs.last_request["code"], "selection_changed")
+
+    async def test_named_cancel_keeps_selector_instead_of_global_shortcut(self) -> None:
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="отмени очередь",
+            original_utterance="Попроси Бориса сделать отмени очередь",
+        )
+        await self.dialogs.handle(self.payload)
+        self.assertEqual(self.calls, ["бориса отмени очередь"])
+
+    async def test_cancel_after_named_launch_keeps_its_robot_and_clears_context(
+        self,
+    ) -> None:
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Запусти навык Пылесос Борис"
+        )
+        await self.dialogs.handle(self.payload)
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(command="отмени очередь")
+        await self.dialogs.handle(self.payload)
+        self.assertEqual(self.calls, ["пылесос борис отмени очередь"])
+        self.assertEqual(self.dialogs.contexts, {})
+
     async def test_named_session_continues_a_leading_ordered_sequence(self) -> None:
         core = importlib.import_module("vacuum_voice_engine_tests.core")
         self.payload["session"].update(new=True, message_id=0)
@@ -763,7 +899,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(core.PlanError) as caught:
             core.plan_text(self.calls[-1], self.robots)
         self.assertEqual(caught.exception.code, "missing_action")
-        self.assertEqual(self.calls, ["отмени очередь", "в гостиной"])
+        self.assertEqual(self.calls, ["пылесос борис отмени очередь", "в гостиной"])
 
     async def test_replayed_empty_launch_rejects_a_changed_robot_identity(self) -> None:
         self.payload["session"].update(new=True, message_id=0)

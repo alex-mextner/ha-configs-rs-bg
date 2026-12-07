@@ -20,6 +20,7 @@ from .core import (
     STATUS_COMMANDS,
     PlanError,
     Robot,
+    activation_robot,
     activation_target,
     fail,
     has_robot_target,
@@ -100,20 +101,41 @@ def _preview_command(text: str, *, preview: bool) -> str:
     return f"проверь команду {text}" if preview else text
 
 
-def _launch_selector(
-    original: str | None, robots: tuple[Robot, ...]
-) -> tuple[str, ...]:
+@dataclass(frozen=True, slots=True)
+class _Selection:
+    """Bind a pending conversation selector to its resolved entity identity."""
+
+    words: tuple[str, ...]
+    entity_id: str | None
+
+
+def _launch_selector(original: str | None, robots: tuple[Robot, ...]) -> _Selection:
     if not original:
-        return ()
+        return _Selection((), None)
     target = _activation_prefix(tokens(original), launch=True)
     if not target:
-        return ()
+        return _Selection((), None)
     selector, _action = activation_target(" ".join(target), robots)
-    return tuple(selector)
+    robot = activation_robot(" ".join(selector), robots)
+    return _Selection(tuple(selector), robot.entity_id)
+
+
+def _checked_selector(selection: _Selection, robots: tuple[Robot, ...]) -> list[str]:
+    if selection.entity_id is not None:
+        try:
+            current = activation_robot(" ".join(selection.words), robots).entity_id
+        except PlanError:
+            current = None
+        if current != selection.entity_id:
+            fail(
+                "selection_changed",
+                "Выбор пылесоса изменился. Назовите пылесос заново.",
+            )
+    return list(selection.words)
 
 
 def _continue_activation(
-    text: str, selector: tuple[str, ...], robots: tuple[Robot, ...]
+    text: str, selector: _Selection, robots: tuple[Robot, ...]
 ) -> str:
     """Answer this session's cleaning prompt without borrowing another user's target."""
     command, preview = voice_preview(text)
@@ -121,7 +143,9 @@ def _continue_activation(
     if words[:1] == ["сначала"]:
         words = words[1:]
     first = SEQUENCE_RE.split(" ".join(words), maxsplit=1)[0]
-    target = [] if has_robot_target(command, robots) else list(selector)
+    target = (
+        [] if has_robot_target(first, robots) else _checked_selector(selector, robots)
+    )
     if not set(tokens(first)) & ACTIONS and has_spatial_target(first, robots):
         target.append("убери")
     return _preview_command(" ".join((*target, *words)), preview=preview)
@@ -150,6 +174,8 @@ def _activation_command(
     stripped, command_preview = voice_preview(text)
     preview = activation_preview or command_preview
     command = tokens(stripped)
+    if " ".join(command) in STATUS_COMMANDS | CANCEL_COMMANDS:
+        return _preview_command(" ".join((*selector, *command)), preview=preview)
     if command[:1] == ["сначала"]:
         command = command[1:]
     first = SEQUENCE_RE.split(" ".join(command), maxsplit=1)[0]
@@ -189,7 +215,7 @@ class Dialogs:
         self.timeout = timeout
         self.catalog = catalog
         self.requests: dict[tuple[str, str, str, int], _RequestRecord] = {}
-        self.contexts: dict[tuple[str, str, str], tuple[tuple[str, ...], float]] = {}
+        self.contexts: dict[tuple[str, str, str], tuple[_Selection, float]] = {}
         self.on_update = on_update
         self.last_request: dict[str, Any] = {}
 
@@ -220,7 +246,7 @@ class Dialogs:
         ):
             raise DialogsDeniedError
         session_id, message_id = session.get("session_id"), session.get("message_id")
-        text = request.get("command", "")
+        text = request.get("command")
         if (
             not isinstance(session_id, str)
             or not 0 < len(session_id) <= IDENTITY_LIMIT
@@ -262,7 +288,8 @@ class Dialogs:
             return session_key, text
         command = " ".join(tokens(text))
         if command in CANCEL_COMMANDS:
-            self.contexts.pop(session_key, None)
+            selector, _seen = self.contexts.pop(session_key)
+            text = _continue_activation(text, selector, robots)
         elif command not in STATUS_COMMANDS:
             text = _continue_activation(text, self.contexts[session_key][0], robots)
         return session_key, text
@@ -300,9 +327,6 @@ class Dialogs:
             if fingerprint != record.fingerprint:
                 raise DialogsDeniedError
             task = record.task
-            self.last_request = record.observation
-            if self.on_update:
-                self.on_update()
         else:
             try:
                 command, observation = self._prepare_request(data, robots)
@@ -348,9 +372,7 @@ class Dialogs:
         if self.on_update:
             self.on_update()
         command = request["command"].strip()
-        if observation["preview"] or " ".join(tokens(command)) not in (
-            STATUS_COMMANDS | CANCEL_COMMANDS
-        ):
+        if observation["preview"] or " ".join(tokens(command)) not in STATUS_COMMANDS:
             command = text
         return command, observation
 

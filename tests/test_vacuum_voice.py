@@ -52,6 +52,36 @@ class PlannerTests(unittest.TestCase):
             ),
         )
 
+    def test_activation_selector_resolves_a_stable_robot_identity(self) -> None:
+        for selector in ("Бориса", "Борю", "пылесос на первом этаже"):
+            with self.subTest(selector=selector):
+                robot = self.core.activation_robot(selector, self.robots)
+                self.assertEqual(robot.entity_id, "vacuum.robot_downstairs")
+        for selector in ("пылесос", "несуществующий", "Борис на втором этаже"):
+            with (
+                self.subTest(selector=selector),
+                self.assertRaises(self.core.PlanError),
+            ):
+                self.core.activation_robot(selector, self.robots)
+
+    def test_cancellation_target_preserves_explicit_and_global_scope(self) -> None:
+        for command in ("Бориса отмени очередь", "отмени очередь Бориса"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self.core.cancellation_target(command, self.robots),
+                    (True, "vacuum.robot_downstairs"),
+                )
+        self.assertEqual(
+            self.core.cancellation_target("отмени очередь", self.robots), (True, None)
+        )
+        self.assertEqual(
+            self.core.cancellation_target("Борис убери кухню", self.robots),
+            (False, None),
+        )
+        for command in ("пылесос отмени очередь", "Незнакомый отмени очередь"):
+            with self.subTest(command=command), self.assertRaises(self.core.PlanError):
+                self.core.cancellation_target(command, self.robots)
+
     def test_inflected_robot_and_room_names_resolve(self) -> None:
         task = self.core.plan_text(
             "Алиса, запусти Бориса на сухую уборку в гостиной", self.robots

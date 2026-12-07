@@ -37,12 +37,12 @@ from .backend import MODE_OPTIONS, HABackend
 from .catalog import busy_control_is_expected, related
 from .controls import settings_entities
 from .core import (
-    CANCEL_COMMANDS,
     MAX_STEPS,
     MODES,
     STATUS_COMMANDS,
     PlanError,
     Robot,
+    cancellation_target,
     fail,
     plan_text,
     structured_task,
@@ -258,12 +258,16 @@ class Router:
 
     async def voice(self, text: str, robots: tuple[Robot, ...]) -> dict[str, Any]:
         """Only cleaning, queue status and queue cancellation are public commands."""
-        normalized = " ".join(tokens(text))
-        if normalized in STATUS_COMMANDS:
-            return {"ok": True, "message": self.engine.message}
-        if normalized in CANCEL_COMMANDS:
-            return await self.engine.cancel_and_wait()
         command, preview = voice_preview(text)
+        if not preview:
+            if " ".join(tokens(command)) in STATUS_COMMANDS:
+                return {"ok": True, "message": self.engine.message}
+            try:
+                cancelling, entity_id = cancellation_target(command, robots)
+            except PlanError as error:
+                return rejected(error)
+            if cancelling:
+                return await self.engine.cancel_and_wait(entity_id)
         result = await self.command(command, dry_run=preview, robots=robots)
         if preview and result.get("ok"):
             labels = "; ".join(task["label"] for task in result["plan"])
