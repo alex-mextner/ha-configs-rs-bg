@@ -298,12 +298,18 @@ async function verifyTerminalQueueResults() {
   });
   assert.equal(await page.locator("#active-section").isVisible(), true);
   for (const status of ["halted", "unconfirmed"]) {
+    await page.getByRole("button", { name: "Закрыть", exact: true }).click();
     await page.evaluate((value) => {
       Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
         queue: [], queue_status: value, queue_message: "Результат уборки не подтверждён. План остановлен.",
       });
       window.fixtureCard.hass = window.fixtureHass;
     }, status);
+    const summary = status === "halted" ? "План приостановлен" : "Результат не подтверждён";
+    assert.ok((await page.locator("#card-state").textContent()).startsWith(summary));
+    assert.ok((await page.locator("#open").getAttribute("aria-label")).includes(summary));
+    if (status === "unconfirmed") await screenshot("mobile-terminal-compact.png");
+    await page.getByRole("button", { name: /Открыть карту уборки/ }).click();
     assert.equal(await page.locator("#active-section").isVisible(), true);
     assert.match(await page.locator("#queue-state").textContent(), /не подтверждён/);
     assert.equal(await page.locator("#cancel").isVisible(), false);
@@ -321,7 +327,7 @@ async function verifyTerminalQueueResults() {
     });
     window.fixtureCard.hass = window.fixtureHass;
   });
-  evidence.checks.push("Empty halted/unconfirmed plans keep their explanation on the owning vacuum and hide cancellation");
+  evidence.checks.push("Closed compact cards and open popups expose halted/unconfirmed results only on the owning vacuum");
   log(evidence.checks.at(-1));
 }
 

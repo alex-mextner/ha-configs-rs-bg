@@ -958,3 +958,46 @@ test("a waiting card discloses whole-queue cancellation while preserving its fix
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id });
 });
+
+test("closed compact cards expose halted and unconfirmed status only for their queue owner", () => {
+  const card = controller();
+  card._opened = false;
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open"]) card._els[id] = element();
+  card._els["settings-panel"] = { update() {} };
+  card._updateActiveQueue = () => { throw new Error("Closed popup must not be updated"); };
+  card._hass.states[robot.entity_id].attributes.battery_level = 96;
+  const attrs = { robots: [robot], queue: [], queue_robot_entity_id: robot.entity_id };
+  card._hass.states["sensor.vacuum_voice"] = { state: "ready", attributes: attrs };
+  for (const [status, label] of [["halted", "План приостановлен"], ["unconfirmed", "Результат не подтверждён"]]) {
+    attrs.queue_status = status;
+    card.hass = card._hass;
+    assert.ok(card._els["card-state"].textContent.startsWith(label));
+    assert.ok(card._els.open.attributes["aria-label"].includes(label));
+    assert.match(card._els["card-state"].textContent, /На базе · 96%/);
+  }
+  attrs.queue_robot_entity_id = "vacuum.other";
+  card.hass = card._hass;
+  assert.ok(card._els["card-state"].textContent.startsWith("На базе"));
+  assert.doesNotMatch(card._els.open.attributes["aria-label"], /не подтверждён|приостановлен/);
+  attrs.queue_robot_entity_id = robot.entity_id;
+  attrs.queue_status = "completed";
+  card.hass = card._hass;
+  assert.ok(card._els["card-state"].textContent.startsWith("На базе"));
+});
+
+test("closed compact cards retain a legacy queue owner across a running-to-halted update", () => {
+  const card = controller();
+  card._opened = false;
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open"]) card._els[id] = element();
+  card._els["settings-panel"] = { update() {} };
+  const attrs = { robots: [robot], queue: [{ robot_entity_id: robot.entity_id }], queue_status: "running" };
+  card._hass.states["sensor.vacuum_voice"] = { state: "ready", attributes: attrs };
+  card.hass = card._hass;
+  attrs.queue = [];
+  attrs.queue_status = "halted";
+  card.hass = card._hass;
+  assert.match(card._els["card-state"].textContent, /^План приостановлен/);
+  attrs.queue_status = "idle";
+  card.hass = card._hass;
+  assert.doesNotMatch(card._els.open.attributes["aria-label"], /приостановлен/);
+});

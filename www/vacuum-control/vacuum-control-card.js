@@ -293,8 +293,11 @@ export class VacuumControlCard extends HTMLElement {
     this._els["card-title"].textContent = title;
     this._els["popup-title"].textContent = title;
     const floor = floorLabel(robot?.floor) || robot?.map_name;
-    const text = robot ? this._stateText() + (floor ? " · " + floor : "") :
+    const summary = robot ? this._stateText() + (floor ? " · " + floor : "") :
       (this._selected ? "Ожидается каталог уборки" : "Укажите пылесос в настройках карточки");
+    const { status, owner } = this._queueSnapshot();
+    const unresolved = owner === this._selected && ["halted", "unconfirmed"].includes(status);
+    const text = unresolved ? QUEUE_STATES[status] + " · " + summary : summary;
     this._els["card-state"].textContent = text;
     this._els["device-state"].textContent = this._stateText();
     this._els.open.setAttribute("aria-label", title + ". " + text + ". Открыть карту уборки");
@@ -787,15 +790,20 @@ export class VacuumControlCard extends HTMLElement {
     this._els.message.hidden = !text;
   }
 
-  _updateActiveQueue() {
+  _queueSnapshot() {
     const attrs = this._sensor?.attributes ?? {};
     const queue = Array.isArray(attrs.queue) ? attrs.queue : [];
     const status = attrs.queue_status ?? "idle";
-    const tasks = queue.filter((item) => item.robot_entity_id === this._selected);
     if (Object.hasOwn(attrs, "queue_robot_entity_id")) this._lastQueueRobot = attrs.queue_robot_entity_id;
     else if (queue.length) this._lastQueueRobot = queue[0].robot_entity_id;
     else if (status === "idle") this._lastQueueRobot = undefined;
-    const ownsResult = this._lastQueueRobot === this._selected && status !== "idle";
+    return { attrs, queue, status, owner: this._lastQueueRobot };
+  }
+
+  _updateActiveQueue() {
+    const { attrs, queue, status, owner } = this._queueSnapshot();
+    const tasks = queue.filter((item) => item.robot_entity_id === this._selected);
+    const ownsResult = owner === this._selected && status !== "idle";
     const canCancel = tasks.length > 0 && !TERMINAL_QUEUE_STATES.has(status);
     this._els["active-section"].hidden = !tasks.length && !ownsResult;
     this._els.cancel.hidden = !canCancel;
@@ -803,7 +811,7 @@ export class VacuumControlCard extends HTMLElement {
     this._els["cancel-note"].hidden = !canCancel;
     this._els["cancel-note"].textContent =
       "Все оставшиеся шаги всех пылесосов будут отменены. Текущая уборка продолжится.";
-    const waiting = canCancel && this._lastQueueRobot !== this._selected;
+    const waiting = canCancel && owner !== this._selected;
     this._els["queue-state"].textContent = waiting ? "Ожидает своей очереди" :
       attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
     const signature = JSON.stringify(tasks);
