@@ -840,3 +840,21 @@ test("deleting the first zone and adding another preserves unique stable zone na
     assert.equal(new Set(card._draft.map((item) => item.label)).size, card._draft.length);
   });
 });
+
+
+test("editing either prepared voice input replaces the stale success notice", async () => {
+  for (const [field, value] of [["pack-url", "https://fixture.invalid/changed.pkg"], ["pack-language", "102"]]) {
+    const panel = settingsController();
+    for (const id of ["voice-pack", "voice-current", "empty"]) panel._els[id] = element();
+    await panel._prepareVoice();
+    assert.match(panel._els.message.textContent, /Пакет подготовлен/);
+    panel._els[field].value = value;
+    panel._invalidateVoice();
+    assert.match(panel._els.message.textContent, /Подготовьте пакет заново/);
+    assert.equal(panel._els["prepared-package"].hidden, true);
+    assert.equal(panel._els["install-voice"].disabled, true);
+    panel._renderVoice(true);
+    assert.match(panel._els.message.textContent, /Подготовьте пакет заново/);
+    assert.equal(panel.calls.length, 1);
+  }
+});

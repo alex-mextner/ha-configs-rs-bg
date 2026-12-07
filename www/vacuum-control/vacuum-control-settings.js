@@ -294,6 +294,7 @@ export class VacuumControlSettings extends HTMLElement {
   }
 
   _invalidateVoice() {
+    if (this._preparedVoice) this._message("Данные пакета изменились. Подготовьте пакет заново.");
     this._preparedVoice = undefined;
     this._els["prepared-package"].hidden = true;
     this._els["install-voice"].disabled = true;

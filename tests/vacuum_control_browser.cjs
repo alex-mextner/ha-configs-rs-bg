@@ -337,6 +337,15 @@ async function verifySettings() {
   await screenshot("mobile-voice-prepared.png");
   await page.locator("#pack-url").fill("https://fixture.invalid/changed.pkg");
   assert.equal(await page.locator("#prepared-package").isVisible(), false);
+  assert.match(await page.locator("vacuum-control-settings #message").textContent(), /Подготовьте пакет заново/);
+  await page.getByRole("button", { name: "Подготовить пакет", exact: true }).click();
+  await page.locator("#prepared-package").waitFor({ state: "visible" });
+  await page.locator("#pack-language").fill("102");
+  assert.equal(await page.locator("#prepared-package").isVisible(), false);
+  assert.match(await page.locator("vacuum-control-settings #message").textContent(), /Подготовьте пакет заново/);
+  const preparedCalls = await page.evaluate(() => window.fixtureCalls);
+  assert.equal(preparedCalls.length, 2);
+  assert.ok(preparedCalls.every((call) => call.service === "prepare_voice_pack"));
   evidence.checks.push("Settings rendering makes no device call; voice preparation is separate from installation and edits invalidate it");
   log(evidence.checks.at(-1));
 }
