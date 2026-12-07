@@ -383,12 +383,20 @@ class Engine:
             async with self._robot_locks.setdefault(
                 task.robot_entity_id, asyncio.Lock()
             ):
-                self.backend.preflight(task)
-                await self.backend.dispatch(
-                    task,
-                    lambda: generation == self.generation and self.status in ACTIVE,
-                    context=context,
-                )
+
+                def valid() -> bool:
+                    return generation == self.generation and self.status in ACTIVE
+
+                accepted_dispatch = getattr(self.backend, "dispatch_accepted", None)
+                if (
+                    callable(accepted_dispatch)
+                    and self.accepted_queue_id is not None
+                    and self.current is task
+                ):
+                    await accepted_dispatch(task, valid, context=context)
+                else:
+                    self.backend.preflight(task)
+                    await self.backend.dispatch(task, valid, context=context)
             if generation != self.generation:
                 fail("cancelled", "Очередь уже отменена.")
         except (Exception, asyncio.CancelledError) as error:

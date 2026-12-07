@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import unittest
 from pathlib import Path
 from runpy import run_path
@@ -119,6 +120,119 @@ class QueueIdentityHaTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(self.calls, issued)
+
+    async def _configure_native_suction_transition(self) -> None:
+        """Model the installed max-power predicate and unavailable option shape."""
+        coordinator = next(iter(self.hass.data["dreame_vacuum"].values()))
+        device = coordinator.device
+        device.device_connected = True
+        device.capability.max_suction_power = True
+        device.capability.max_suction_power_extended = False
+        device.status.__dict__.update(
+            mopping=False,
+            customized_cleaning=False,
+            zone_cleaning=False,
+            spot_cleaning=False,
+            cleangenius_cleaning=False,
+            fast_mapping=False,
+            suction_unavailable=False,
+            cruising=False,
+            max_suction_power=True,
+            mopping_after_sweeping=False,
+            sweeping=False,
+            suction_level_list={"quiet": 0, "standard": 1, "strong": 2, "turbo": 3},
+        )
+        mode, power = self.ids["cleaning_mode"], self.ids["suction_level"]
+        self.hass.states.async_set(
+            mode, "sweeping_and_mopping", dict(self.hass.states.get(mode).attributes)
+        )
+        self.hass.states.async_set(
+            self.ids["cleaning_history"], "2026-12-03T00:00:00+00:00", {}
+        )
+
+        async def native_mode(call) -> None:
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            entity, option = call.data["entity_id"], call.data["option"]
+            if entity == mode:
+                device.status.sweeping = option == "sweeping"
+            self.hass.states.async_set(
+                entity, option, dict(self.hass.states.get(entity).attributes)
+            )
+            if entity == mode:
+                # The native predicate is false only for max power + dry mode here.
+                # Availability arrives separately after the mode acknowledgement.
+                await asyncio.sleep(0)
+                available = not device.status.sweeping
+                self.hass.states.async_set(
+                    power,
+                    "standard" if available else "unavailable",
+                    {
+                        "options": list(device.status.suction_level_list)
+                        if available
+                        else ["unavailable"]
+                    },
+                )
+
+        self.hass.services.async_register("select", "select_option", native_mode)
+        await self.hass.async_block_till_done()
+
+    async def test_accepted_dry_to_wet_restores_and_confirms_native_power(self) -> None:
+        await self._configure_native_suction_transition()
+        task = {
+            "robot_entity_id": self.ids["vacuum"],
+            "cleaning_mode": "vacuum_only",
+            "target_type": "segments",
+            "segments": [1],
+        }
+        response = await self.call(
+            "start_queue",
+            {
+                "tasks": [
+                    task,
+                    {
+                        **task,
+                        "cleaning_mode": "vacuum_and_mop",
+                        "suction_level": "quiet",
+                    },
+                ],
+                "dry_run": False,
+            },
+        )
+        await self.hass.async_block_till_done()
+        router = self.hass.data["vacuum_voice"]
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(router.engine.status, "starting", router.engine.snapshot())
+        self.assertEqual(
+            self.hass.states.get(self.ids["suction_level"]).attributes["options"],
+            ["unavailable"],
+        )
+        self.assertEqual(len(self.calls), 2)
+        started_at = router.engine.started_at
+        await self.fixture._native_busy_event(
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "active_segments": [1],
+                "cleaning_mode": "SWEEPING",
+            }
+        )
+        self.assertEqual(router.engine.status, "running", router.engine.snapshot())
+        await self.fixture._native_busy_event({"completed": True})
+        self.hass.states.async_set(
+            self.ids["cleaning_history"],
+            "2026-12-03T00:01:00+00:00",
+            {"new": {"timestamp": started_at, "completed": True}},
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(router.engine.status, "starting", router.engine.snapshot())
+        self.assertEqual(router.engine.index, 1)
+        self.assertEqual(router.engine.accepted_queue_id, response["accepted_queue_id"])
+        self.assertEqual(
+            [call[2].get("option") for call in self.calls],
+            ["sweeping", None, "sweeping_and_mopping", "quiet", None],
+        )
+        self.assertEqual(self.calls[-1][1], "vacuum_clean_segment")
+        self.assertEqual(self.hass.states.get(self.ids["suction_level"]).state, "quiet")
 
     async def test_zone_display_metadata_survives_registered_service_response(
         self,

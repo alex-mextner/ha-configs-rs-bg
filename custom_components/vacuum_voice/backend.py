@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
@@ -24,7 +25,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .catalog import MODE_OPTIONS, build_catalog, controls_ready
+from .catalog import BAD_STATES, MODE_OPTIONS, build_catalog, controls_ready
 from .core import CleanTask, PlanError, Robot, fail, structured_task
 from .map_identity import saved_map_identity
 
@@ -147,6 +148,126 @@ class HABackend:
             )
         return "vacuum", "start", {}
 
+    def _native_suction_transition(self, robot: Robot, task: CleanTask) -> bool:
+        """Prove the pinned native max-power/sweeping availability exception."""
+        entry = er.async_get(self.hass).async_get(robot.entity_id)
+        coordinator = self.hass.data.get("dreame_vacuum", {}).get(
+            entry.config_entry_id if entry else None
+        )
+        device = getattr(coordinator, "device", None)
+        status = getattr(device, "status", None)
+        capability = getattr(device, "capability", None)
+        options = getattr(status, "suction_level_list", None)
+        blockers = (
+            "mopping",
+            "customized_cleaning",
+            "cleangenius_cleaning",
+            "fast_mapping",
+            "suction_unavailable",
+            "cruising",
+            "mopping_after_sweeping",
+        )
+        return (
+            getattr(device, "device_connected", None) is True
+            and getattr(capability, "max_suction_power", None) is True
+            and getattr(status, "max_suction_power", None) is True
+            and getattr(status, "sweeping", None) is True
+            and all(getattr(status, name, None) is False for name in blockers)
+            and isinstance(options, dict)
+            and task.suction_level in options
+        )
+
+    @staticmethod
+    def _same_controls(expected: Robot, current: Robot) -> None:
+        if (
+            expected.entity_id,
+            expected.map_id,
+            expected.mode_entity_id,
+            expected.suction_entity_id,
+        ) != (
+            current.entity_id,
+            current.map_id,
+            current.mode_entity_id,
+            current.suction_entity_id,
+        ):
+            fail("control_changed", "Привязка управления изменилась; запуск отменен.")
+
+    def _check_transition_controls(
+        self, task: CleanTask, expected: Robot | None
+    ) -> None:
+        if expected is None:
+            return
+        current = next(
+            item for item in self.catalog() if item.entity_id == task.robot_entity_id
+        )
+        self._same_controls(expected, current)
+
+    def _mode_transition_robot(self, task: CleanTask) -> Robot:
+        """Defer only power availability while retaining every other preflight check."""
+        self.preflight(replace(task, suction_level=None))
+        robot = next(
+            item for item in self.catalog() if item.entity_id == task.robot_entity_id
+        )
+        mode = self.hass.states.get(robot.mode_entity_id)
+        suction = self.hass.states.get(robot.suction_entity_id)
+        if not (
+            task.cleaning_mode == "vacuum_and_mop"
+            and task.suction_level is not None
+            and mode
+            and mode.state == "sweeping"
+            and suction
+            and suction.state == "unavailable"
+            and self._native_suction_transition(robot, task)
+        ):
+            fail("suction_unavailable", "Выбранная мощность сейчас недоступна.")
+        return robot
+
+    def _control_confirmed(
+        self, entity_id: str, target: str, transition: Robot | None
+    ) -> bool:
+        state = self.hass.states.get(entity_id)
+        if not state or state.state != target:
+            return False
+        if transition is None:
+            return True
+        suction = self.hass.states.get(transition.suction_entity_id)
+        return bool(suction and suction.state not in BAD_STATES)
+
+    def _confirmation_error(
+        self, entity_id: str, target: str, control: str, transition: Robot | None
+    ) -> PlanError:
+        if transition is not None and self._control_confirmed(entity_id, target, None):
+            control = "suction"
+        message = (
+            "Режим уборки не подтвержден; запуск отменен."
+            if control == "mode"
+            else "Мощность не подтверждена; запуск отменен."
+        )
+        return PlanError(f"{control}_unconfirmed", message)
+
+    async def dispatch_accepted(
+        self,
+        task: CleanTask,
+        valid: Callable[[], bool],
+        *,
+        context: Context | None = None,
+    ) -> None:
+        """Prepare a proven mode transition only after Engine has admitted the task."""
+        try:
+            self.preflight(task)
+        except PlanError as error:
+            if error.code != "suction_unavailable":
+                raise
+            await self.authorize([task], context)
+            if not valid():
+                fail("cancelled", "Очередь отменена до запуска.")
+            robot = self._mode_transition_robot(task)
+            await self._dispatch_controls(
+                task, robot, valid, context=context, transition=True
+            )
+            return
+        await self.dispatch(task, valid, context=context)
+
     async def _set_control(  # noqa: PLR0913 - control confirmation boundary
         self,
         entity_id: str,
@@ -156,21 +277,27 @@ class HABackend:
         *,
         context: Context | None,
         control: str,
+        transition: Robot | None = None,
     ) -> None:
         """Confirm one native selector under the engine's existing start deadline."""
         confirmed = asyncio.Event()
 
         @callback
         def changed(_event: Any) -> None:
-            state = self.hass.states.get(entity_id)
-            if state and state.state == target:
+            if self._control_confirmed(entity_id, target, transition):
                 confirmed.set()
 
-        unsubscribe = async_track_state_change_event(self.hass, [entity_id], changed)
+        entities = [entity_id]
+        if transition is not None:
+            entities.append(transition.suction_entity_id)
+        unsubscribe = async_track_state_change_event(self.hass, entities, changed)
         try:
             if not valid():
                 fail("cancelled", "Очередь отменена до запуска.")
-            self.preflight(task)
+            if transition is None:
+                self.preflight(task)
+            else:
+                self._same_controls(transition, self._mode_transition_robot(task))
             await self.hass.services.async_call(
                 "select",
                 "select_option",
@@ -182,13 +309,9 @@ class HABackend:
             try:
                 await asyncio.wait_for(confirmed.wait(), MODE_CONFIRM_TIMEOUT)
             except TimeoutError as error:
-                message = (
-                    "Режим уборки не подтвержден; запуск отменен."
-                    if control == "mode"
-                    else "Мощность не подтверждена; запуск отменен."
-                )
-                code = f"{control}_unconfirmed"
-                raise PlanError(code, message) from error
+                raise self._confirmation_error(
+                    entity_id, target, control, transition
+                ) from error
             if not valid():
                 fail("cancelled", "Очередь отменена до запуска.")
             self.preflight(task)
@@ -208,7 +331,20 @@ class HABackend:
         robot = next(
             robot for robot in self.catalog() if robot.entity_id == task.robot_entity_id
         )
+        await self._dispatch_controls(task, robot, valid, context=context)
+
+    async def _dispatch_controls(
+        self,
+        task: CleanTask,
+        robot: Robot,
+        valid: Callable[[], bool],
+        *,
+        context: Context | None,
+        transition: bool = False,
+    ) -> None:
+        """Retain strict power acknowledgement and final dispatch checks."""
         target = MODE_OPTIONS[task.cleaning_mode]
+        transition_robot = robot if transition else None
         try:
             await self._set_control(
                 robot.mode_entity_id,
@@ -217,7 +353,9 @@ class HABackend:
                 valid,
                 context=context,
                 control="mode",
+                transition=transition_robot,
             )
+            self._check_transition_controls(task, transition_robot)
             if task.suction_level is not None:
                 await self._set_control(
                     robot.suction_entity_id,
@@ -230,6 +368,7 @@ class HABackend:
             if not valid():
                 fail("cancelled", "Очередь отменена до запуска.")
             self.preflight(task)
+            self._check_transition_controls(task, transition_robot)
             mode = self.hass.states.get(robot.mode_entity_id)
             if not mode or mode.state != target:
                 fail(
