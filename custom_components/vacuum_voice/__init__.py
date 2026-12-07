@@ -601,15 +601,33 @@ class Router:
             self._schedule_control_check()
 
     @callback
-    def _suction_transition(self, entity_id: str, state: Any) -> bool:
+    def _suction_transition(self, entity_id: str, state: Any, old_state: Any) -> bool:
         current = self.engine.current
-        if current.suction_level is None or not self._is_current_control(
-            entity_id, "suction_level"
-        ):
+        task = current
+        if not self._is_current_control(entity_id, "suction_level"):
+            # An idle pending robot need not already use its planned power.
+            # Only an actual value change can override that queued selection.
+            if old_state and old_state.state == state.state:
+                return False
+            registry = er.async_get(self.hass)
+            task = next(
+                (
+                    pending
+                    for pending in self.engine.tasks[self.engine.index + 1 :]
+                    if pending.suction_level is not None
+                    and (owner := registry.async_get(pending.robot_entity_id))
+                    and entity_id
+                    == related(
+                        registry.entities.values(), owner, "select", "suction_level"
+                    )
+                ),
+                None,
+            )
+        if task is None or task.suction_level is None:
             return False
-        if state.state != current.suction_level:
+        if state.state != task.suction_level:
             self.engine.halt("Мощность изменена вручную. Очередь остановлена.")
-        else:
+        elif task is current:
             self._schedule_control_check()
         return True
 
@@ -622,7 +640,7 @@ class Router:
         if entity_id == current.robot_entity_id:
             self._schedule_control_check()
             return
-        if self._suction_transition(entity_id, state):
+        if self._suction_transition(entity_id, state, old_state):
             return
         if old_state and old_state.state == state.state:
             self._mode_options_changed(entity_id, state, old_state)

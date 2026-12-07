@@ -55,6 +55,7 @@ export class VacuumControlCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._draft = [];
+    this._zoneSequence = 0;
     this._robots = [];
     this._busy = false;
     this._pointers = new Map();
@@ -63,7 +64,9 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   static getStubConfig(hass) {
-    const entity = Object.keys(hass?.states ?? {}).find((id) => id.startsWith("vacuum."));
+    const robots = hass?.states?.["sensor.vacuum_voice"]?.attributes?.robots;
+    const entity = (Array.isArray(robots) ? robots : [])
+      .find((robot) => /^vacuum\.[a-z0-9_]+$/.test(robot?.entity_id))?.entity_id;
     return { type: "custom:vacuum-control-card", ...(entity ? { entity } : {}) };
   }
 
@@ -526,7 +529,7 @@ export class VacuumControlCard extends HTMLElement {
     const pixelScale = fit.width / this._geometry.width * this._view.scale;
     if (!Number.isFinite(pixelScale) || pixelScale <= 0) return;
     const nodes = [];
-    this._draft.forEach((entry, index) => {
+    this._draft.forEach((entry) => {
       if (entry.task.target_type !== "zone" || !targetIsFresh(entry.task, this._robot())) return;
       const zone = this._zonePreview?.id === entry.id ? this._zonePreview.zone :
         zoneToMap(entry.task.zone[0], this._calibration);
@@ -550,7 +553,7 @@ export class VacuumControlCard extends HTMLElement {
       const label = svgNode("text", {
         x: (x0 + x1) / 2, y: y0 + 18 / pixelScale, class: "zone-label", "font-size": 11 / pixelScale,
       });
-      label.textContent = "Зона · " + (index + 1); group.append(label);
+      label.textContent = entry.label; group.append(label);
       if (this._activeZone === entry.id) {
         [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].forEach(([x, y], corner) => {
           group.append(svgNode("circle", {
@@ -618,12 +621,14 @@ export class VacuumControlCard extends HTMLElement {
       const x = Math.max(0, Math.min(width - w, this._view.x + width / this._view.scale / 2 - w / 2));
       const y = Math.max(0, Math.min(height - h, this._view.y + height / this._view.scale / 2 - h / 2));
       const zone = zoneToVacuum([x, y, x + w, y + h], this._calibration);
+      const zoneNumber = (this._zoneSequence ?? 0) + 1;
       const entry = {
         id: ++entrySequence,
-        label: "Зона " + (1 + this._draft.filter((item) => item.task.target_type === "zone").length),
+        label: "Зона " + zoneNumber,
         task: draftTarget(this._robot(), "zone", zone),
       };
       this._draft = insertDraft(this._draft, entry);
+      this._zoneSequence = zoneNumber;
       this._activeZone = entry.id;
       this._afterDraftChange();
       this._message("Перетащите зону или её углы. На клавиатуре: стрелки — перемещение, Shift и стрелки — размер.");
@@ -767,10 +772,10 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   async _cancel() {
-    if (this._busy) return;
+    if (this._busy || !this._selected) return;
     this._busy = true; this._updateButtons();
     try {
-      const response = await this._call("cancel", {});
+      const response = await this._call("cancel", { robot_entity_id: this._selected });
       this._message(response.message || "Оставшиеся шаги отменены.", !response.ok);
     } catch (error) { this._message(error.message, true); }
     finally { this._busy = false; this._updateButtons(); }
@@ -795,7 +800,9 @@ export class VacuumControlCard extends HTMLElement {
     this._els["active-section"].hidden = !tasks.length && !ownsResult;
     this._els.cancel.hidden = !canCancel;
     this._els["cancel-note"].hidden = !canCancel;
-    this._els["queue-state"].textContent = attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
+    const waiting = canCancel && this._lastQueueRobot !== this._selected;
+    this._els["queue-state"].textContent = waiting ? "Ожидает своей очереди" :
+      attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
     const signature = JSON.stringify(tasks);
     if (signature === this._queueSignature) return;
     this._queueSignature = signature;

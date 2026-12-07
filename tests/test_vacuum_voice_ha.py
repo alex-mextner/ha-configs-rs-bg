@@ -1721,6 +1721,68 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(router.engine.status, "halted")
         self.assertEqual(len(self.calls), 2)
 
+    async def test_pending_robot_power_edit_prevents_queued_override(self) -> None:
+        from dataclasses import replace
+
+        from homeassistant.helpers import device_registry as dr
+        from homeassistant.helpers import entity_registry as er
+
+        router, _attrs = await self._start_busy_queue()
+        registry = er.async_get(self.hass)
+        owner = registry.async_get(self.ids["vacuum"])
+        entry = self.hass.config_entries.async_get_entry(owner.config_entry_id)
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={("dreame_vacuum", "pending-power")},
+            name="Pending robot",
+        )
+        entities = {}
+        for domain, key in (
+            ("vacuum", "dreame_vacuum"),
+            ("select", "suction_level"),
+        ):
+            created = registry.async_get_or_create(
+                domain,
+                "dreame_vacuum",
+                f"pending_{key}",
+                config_entry=entry,
+                device_id=device.id,
+                suggested_object_id=f"pending_{key}",
+                translation_key=key,
+            )
+            entities[domain] = created.entity_id
+        options = {"options": ["quiet", "standard", "turbo"]}
+        self.hass.states.async_set(entities["vacuum"], "docked")
+        self.hass.states.async_set(entities["select"], "standard", options)
+        await self.hass.async_block_till_done()
+        router.engine.tasks.append(
+            replace(
+                router.engine.current,
+                robot_entity_id=entities["vacuum"],
+                suction_level="quiet",
+            )
+        )
+        generation = router.engine.generation
+        dispatched = list(self.calls)
+        # Metadata refreshes do not imply a manual power edit on an idle robot.
+        self.hass.states.async_set(
+            entities["select"], "standard", {**options, "friendly_name": "New label"}
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(router.engine.generation, generation)
+        # Selecting the queued value also preserves the planned work.
+        self.hass.states.async_set(entities["select"], "quiet", options)
+        await self.hass.async_block_till_done()
+        self.assertEqual(router.engine.generation, generation)
+        # A conflicting explicit change stops queue ownership without a device call.
+        self.hass.states.async_set(entities["select"], "turbo", options)
+        await self.hass.async_block_till_done()
+        self.assertEqual(router.engine.status, "halted")
+        self.assertEqual(router.engine.tasks, [])
+        self.assertIn("Мощность изменена вручную", router.engine.message)
+        self.assertEqual(self.hass.states.get(entities["select"]).state, "turbo")
+        self.assertEqual(self.calls, dispatched)
+
     async def test_cleangenius_unavailable_remains_fail_closed(self) -> None:
         from homeassistant.helpers import entity_registry as er
 

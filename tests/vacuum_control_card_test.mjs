@@ -724,3 +724,214 @@ test("legacy running-to-halted snapshots retain their observed owner without exp
     assert.equal(card._els["active-section"].hidden, true);
   });
 });
+
+
+test("cancellation stays bound to its configured vacuum when another robot replaces the queue", async () => {
+  for (const refreshedSensor of [false, true]) {
+    const card = controller();
+    for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+    const ownTask = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only" };
+    card._sensor = { attributes: {
+      queue: [ownTask], queue_robot_entity_id: robot.entity_id, queue_status: "running",
+    } };
+    withDocument(() => card._updateActiveQueue());
+    assert.equal(card._els.cancel.hidden, false);
+    // The server has accepted B while A's rendered cancel action is still visible.
+    const replacementOwner = "vacuum.replacement";
+    if (refreshedSensor) card._sensor.attributes = {
+      queue: [{ ...ownTask, robot_entity_id: replacementOwner }],
+      queue_robot_entity_id: replacementOwner, queue_status: "running",
+    };
+    const requests = [];
+    card._hass.callWS = async (request) => {
+      requests.push(structuredClone(request));
+      return { response: { ok: false, message: "У этого пылесоса нет текущего плана." } };
+    };
+    await card._cancel();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].service, "cancel");
+    assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id });
+    assert.equal(card._selected, robot.entity_id);
+    assert.equal(card._busy, false);
+  }
+});
+
+test("an unbound card never issues a global cancellation", async () => {
+  const card = controller();
+  card._selected = undefined;
+  const calls = [];
+  card._call = async (...args) => { calls.push(args); return { ok: true }; };
+  await card._cancel();
+  assert.deepEqual(calls, []);
+  assert.equal(card._busy, false);
+});
+
+
+test("a later robot in a serial queue waits until the authoritative owner advances to it", () => {
+  withDocument(() => {
+    const second = { ...robot, entity_id: "vacuum.second", name: "Второй" };
+    const taskA = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only", label: "Комната A" };
+    const taskB = { ...taskA, robot_entity_id: second.entity_id, label: "Комната B" };
+    const sensor = { attributes: {
+      queue: [taskA, taskB], queue_robot_entity_id: robot.entity_id,
+      queue_status: "running", queue_message: "Уборка выполняется",
+    } };
+    const cards = [robot, second].map((owner) => {
+      const card = controller();
+      card._robots = [robot, second]; card._selected = owner.entity_id; card._sensor = sensor;
+      for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+      card._updateActiveQueue();
+      return card;
+    });
+    assert.equal(cards[0]._els["queue-state"].textContent, "Уборка выполняется");
+    assert.equal(cards[1]._els["queue-state"].textContent, "Ожидает своей очереди");
+    assert.deepEqual(cards[1]._els.active.children.map((item) => item.textContent), ["Комната B · Сухая уборка"]);
+    assert.equal(cards[1]._els.cancel.hidden, false);
+    sensor.attributes.queue = [taskB];
+    sensor.attributes.queue_robot_entity_id = second.entity_id;
+    // B's own task list stays identical; its status still must change on handoff.
+    cards[1]._updateActiveQueue(); cards[0]._updateActiveQueue();
+    assert.equal(cards[1]._els["queue-state"].textContent, "Уборка выполняется");
+    assert.equal(cards[1]._els["active-section"].hidden, false);
+    assert.equal(cards[0]._els["active-section"].hidden, true);
+  });
+});
+
+
+test("zone map, plan and accessible labels stay identical when rooms and zones are reordered", () => {
+  withDocument(() => {
+    const card = mapController();
+    card._addRoom(1); card._addZone(); card._addRoom(2); card._addZone();
+    const zones = card._draft.filter((item) => item.task.target_type === "zone");
+    const expected = new Map(zones.map((item) => [item.id, item.label]));
+    assert.deepEqual([...expected.values()], ["Зона 1", "Зона 2"]);
+    const verify = () => {
+      Card.prototype._renderZones.call(card);
+      for (const group of card._els["zone-layer"].children) {
+        const [shape, label] = group.children;
+        const id = Number(shape.attributes["data-zone-id"]);
+        const entry = card._draft.find((item) => item.id === id);
+        const row = card._draftRow(entry, card._draft.indexOf(entry));
+        assert.equal(label.textContent, expected.get(id));
+        assert.equal(row.children[2].children[0].textContent, expected.get(id));
+        assert.ok(shape.attributes["aria-label"].startsWith(expected.get(id) + "."));
+        assert.ok(row.children[0].attributes["aria-label"].startsWith("Переместить " + expected.get(id) + "."));
+        assert.equal(row.children[3].attributes["aria-label"], "Удалить " + expected.get(id));
+      }
+    };
+    verify();
+    const row = card._draftRow(zones[1], 3);
+    row.children[0].listeners.keydown({ key: "ArrowUp", preventDefault() {} });
+    assert.equal(card._draft[2].id, zones[1].id);
+    verify();
+  });
+});
+
+test("deleting the first zone and adding another preserves unique stable zone names", () => {
+  withDocument(() => {
+    const card = mapController();
+    card._addZone(); card._addZone();
+    const first = card._draft[0], survivor = card._draft[1];
+    card._draftRow(first, 0).children[3].listeners.click();
+    card._addZone();
+    assert.equal(card._draft[0].id, survivor.id);
+    assert.equal(card._draft[0].label, "Зона 2");
+    assert.equal(card._draft[1].label, "Зона 3");
+    assert.equal(new Set(card._draft.map((item) => item.label)).size, card._draft.length);
+  });
+});
+
+
+test("editing either prepared voice input replaces the stale success notice", async () => {
+  for (const [field, value] of [["pack-url", "https://fixture.invalid/changed.pkg"], ["pack-language", "102"]]) {
+    const panel = settingsController();
+    for (const id of ["voice-pack", "voice-current", "empty"]) panel._els[id] = element();
+    await panel._prepareVoice();
+    assert.match(panel._els.message.textContent, /Пакет подготовлен/);
+    panel._els[field].value = value;
+    panel._invalidateVoice();
+    assert.match(panel._els.message.textContent, /Подготовьте пакет заново/);
+    assert.equal(panel._els["prepared-package"].hidden, true);
+    assert.equal(panel._els["install-voice"].disabled, true);
+    panel._renderVoice(true);
+    assert.match(panel._els.message.textContent, /Подготовьте пакет заново/);
+    assert.equal(panel.calls.length, 1);
+  }
+});
+
+
+test("pending voice installation keeps controls disabled and progress visible across HA updates", async () => {
+  const panel = settingsController();
+  for (const id of ["voice-pack", "voice-current", "empty"]) panel._els[id] = element();
+  await panel._prepareVoice();
+  let finish;
+  panel._hass.callService = (...args) => {
+    panel.calls.push(args);
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  const pending = panel._installVoice();
+  try {
+    panel._renderVoice(true);
+    assert.equal(panel._els["prepare-voice"].disabled, true);
+    assert.equal(panel._els["install-voice"].disabled, true);
+    assert.equal(panel._els["pack-url"].disabled, true);
+    assert.equal(panel._els["pack-language"].disabled, true);
+    assert.match(panel._els.message.textContent, /Отправляем запрос на установку/);
+    await panel._prepareVoice(); await panel._installVoice();
+    assert.equal(panel.calls.length, 2);
+  } finally { finish(); await pending; }
+  assert.equal(panel._els["prepare-voice"].disabled, false);
+  assert.equal(panel._els["install-voice"].disabled, true);
+  assert.equal(panel._els["pack-url"].disabled, false);
+  assert.equal(panel._els["pack-language"].disabled, false);
+  assert.match(panel._els.message.textContent, /Запрос на установку отправлен/);
+});
+
+test("pending voice preparation retains its disabled inputs and progress across HA updates", async () => {
+  const panel = settingsController();
+  for (const id of ["voice-pack", "voice-current", "empty"]) panel._els[id] = element();
+  const original = panel._hass.callWS;
+  let finish, started = 0;
+  panel._hass.callWS = (request) => {
+    started += 1;
+    return new Promise((resolve) => { finish = () => original(request).then(resolve); });
+  };
+  const pending = panel._prepareVoice();
+  try {
+    panel._renderVoice(true);
+    assert.equal(panel._els["prepare-voice"].disabled, true);
+    assert.equal(panel._els["install-voice"].disabled, true);
+    assert.equal(panel._els["pack-url"].disabled, true);
+    assert.equal(panel._els["pack-language"].disabled, true);
+    assert.match(panel._els.message.textContent, /Получаем размер и контрольную сумму/);
+    await panel._prepareVoice();
+    assert.equal(started, 1);
+  } finally { finish(); await pending; }
+  assert.equal(panel._els["prepare-voice"].disabled, false);
+  assert.equal(panel._els["install-voice"].disabled, false);
+  assert.equal(panel._els["pack-url"].disabled, false);
+  assert.match(panel._els.message.textContent, /Пакет подготовлен/);
+});
+
+
+test("stub configuration chooses the supported catalog vacuum instead of an unrelated first entity", () => {
+  const hass = { states: {
+    "vacuum.unrelated": { state: "docked", attributes: {} },
+    [robot.entity_id]: { state: "docked", attributes: {} },
+    "sensor.vacuum_voice": { attributes: { robots: [robot] } },
+  } };
+  assert.deepEqual(Card.getStubConfig(hass), { type: "custom:vacuum-control-card", entity: robot.entity_id });
+  hass.states["sensor.vacuum_voice"].attributes.robots = [
+    { entity_id: "sensor.unrelated" }, { ...robot, entity_id: "vacuum.future_model" },
+  ];
+  assert.equal(Card.getStubConfig(hass).entity, "vacuum.future_model");
+});
+
+test("stub configuration stays unbound while the supported catalog is unavailable", () => {
+  for (const catalog of [undefined, { attributes: {} }, { attributes: { robots: [] } }]) {
+    const hass = { states: {
+      "vacuum.unrelated": { state: "docked", attributes: {} }, "sensor.vacuum_voice": catalog,
+    } };
+    assert.deepEqual(Card.getStubConfig(hass), { type: "custom:vacuum-control-card" });
+  }
+});
