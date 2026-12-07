@@ -229,6 +229,55 @@ async function verifyStableZoneNames() {
   log(evidence.checks.at(-1));
 }
 
+
+async function verifyZonePreviewRollback() {
+  const zone = page.locator(".zone-shape").last();
+  const coordinates = () => zone.evaluate((element) => {
+    const x = Number(element.getAttribute("x")), y = Number(element.getAttribute("y"));
+    return [x, y, x + Number(element.getAttribute("width")), y + Number(element.getAttribute("height"))];
+  });
+  const before = await coordinates();
+  const stored = await page.evaluate(() => {
+    window.zoneRetryDraft = structuredClone(window.fixtureCard._draft);
+    window.zoneRetryService = window.fixtureHass.callWS;
+    window.zoneRetryCalls = [];
+    window.fixtureHass.callWS = async (request) => {
+      window.zoneRetryCalls.push(structuredClone(request));
+      return { response: { ok: window.zoneRetryCalls.length > 1, message: "Synthetic preflight result" } };
+    };
+    return window.fixtureCard._draft.find((entry) => entry.task.target_type === "zone").task.zone[0];
+  });
+  await page.locator("#dry").focus();
+  const bounds = await zone.boundingBox();
+  assert.ok(bounds);
+  const start = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 24, start.y + 10, { steps: 3 });
+  assert.equal(await page.evaluate(() => Boolean(window.fixtureCard._zonePreview)), true);
+  assert.notDeepEqual(await coordinates(), before);
+  assert.equal(await page.locator("#dry").evaluate((element) => element.getRootNode().activeElement === element), true);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.zoneRetryCalls.length === 1 && !window.fixtureCard._busy);
+  await page.mouse.up();
+  assert.deepEqual(await coordinates(), before);
+  await page.getByRole("button", { name: "Сухая", exact: true }).click();
+  await page.waitForFunction(() => window.zoneRetryCalls.length === 3 && !window.fixtureCard._busy);
+  const calls = await page.evaluate(() => window.zoneRetryCalls);
+  assert.deepEqual(calls.map((call) => call.service_data.dry_run), [true, true, false]);
+  for (const call of calls) {
+    assert.deepEqual(call.service_data.tasks.find((task) => task.target_type === "zone").zone[0], stored);
+  }
+  await page.evaluate(() => {
+    window.fixtureHass.callWS = window.zoneRetryService;
+    window.fixtureCard._draft = window.zoneRetryDraft;
+    window.fixtureCard._afterDraftChange();
+    window.fixtureCard._message("");
+  });
+  evidence.checks.push("A held zone drag canceled by launch is repainted before rejected preflight and safe retry");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySuctionFallback() {
   const levels = await page.evaluate(() => {
     const previous = [...window.fixtureRobot.suction_levels];
@@ -251,6 +300,43 @@ async function verifySuctionFallback() {
   log(evidence.checks.at(-1));
 }
 
+
+async function verifyQueueCancellationScope() {
+  await page.evaluate(() => {
+    const sensor = window.fixtureHass.states["sensor.vacuum_voice"];
+    window.queueCancellationBaseline = sensor.attributes;
+    window.queueCancellationService = window.fixtureHass.callWS;
+    window.queueCancellationCalls = [];
+    sensor.attributes = {
+      ...sensor.attributes, queue_status: "running", queue_robot_entity_id: "vacuum.first",
+      queue: ["vacuum.first", "vacuum.fixture", "vacuum.third"].map((robot_entity_id) => ({
+        robot_entity_id, target_type: "all", cleaning_mode: "vacuum_only",
+      })),
+    };
+    window.fixtureHass.callWS = async (request) => {
+      window.queueCancellationCalls.push(structuredClone(request));
+      return { response: { ok: true, message: "Общая очередь отменена." } };
+    };
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  await page.locator("#queue-state").click();
+  assert.equal(await page.locator("#active li").count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Отменить всю очередь", exact: true }).isVisible(), true);
+  assert.match(await page.locator("#cancel-note").textContent(), /все.*пылесосов/i);
+  await page.getByRole("button", { name: "Отменить всю очередь", exact: true }).click();
+  await page.waitForFunction(() => window.queueCancellationCalls.length === 1 && !window.fixtureCard._busy);
+  const calls = await page.evaluate(() => window.queueCancellationCalls);
+  assert.equal(calls[0].service, "cancel");
+  assert.deepEqual(calls[0].service_data, { robot_entity_id: "vacuum.fixture" });
+  await page.evaluate(() => {
+    window.fixtureHass.states["sensor.vacuum_voice"].attributes = window.queueCancellationBaseline;
+    window.fixtureHass.callWS = window.queueCancellationService;
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  evidence.checks.push("A waiting card visibly discloses whole-queue cancellation and keeps the fixed robot guard");
+  log(evidence.checks.at(-1));
+}
+
 async function verifyTerminalQueueResults() {
   await page.evaluate(() => {
     Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
@@ -261,12 +347,18 @@ async function verifyTerminalQueueResults() {
   });
   assert.equal(await page.locator("#active-section").isVisible(), true);
   for (const status of ["halted", "unconfirmed"]) {
+    await page.getByRole("button", { name: "Закрыть", exact: true }).click();
     await page.evaluate((value) => {
       Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
         queue: [], queue_status: value, queue_message: "Результат уборки не подтверждён. План остановлен.",
       });
       window.fixtureCard.hass = window.fixtureHass;
     }, status);
+    const summary = status === "halted" ? "План приостановлен" : "Результат не подтверждён";
+    assert.ok((await page.locator("#card-state").textContent()).startsWith(summary));
+    assert.ok((await page.locator("#open").getAttribute("aria-label")).includes(summary));
+    if (status === "unconfirmed") await screenshot("mobile-terminal-compact.png");
+    await page.getByRole("button", { name: /Открыть карту уборки/ }).click();
     assert.equal(await page.locator("#active-section").isVisible(), true);
     assert.match(await page.locator("#queue-state").textContent(), /не подтверждён/);
     assert.equal(await page.locator("#cancel").isVisible(), false);
@@ -284,7 +376,7 @@ async function verifyTerminalQueueResults() {
     });
     window.fixtureCard.hass = window.fixtureHass;
   });
-  evidence.checks.push("Empty halted/unconfirmed plans keep their explanation on the owning vacuum and hide cancellation");
+  evidence.checks.push("Closed compact cards and open popups expose halted/unconfirmed results only on the owning vacuum");
   log(evidence.checks.at(-1));
 }
 
@@ -402,7 +494,9 @@ async function main() {
   await verifyOrder(cdp);
   await verifyKeyboardZone();
   await verifyStableZoneNames();
+  await verifyZonePreviewRollback();
   await verifySuctionFallback();
+  await verifyQueueCancellationScope();
   await verifyTerminalQueueResults();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();

@@ -18,5 +18,5 @@
   "integration_type": "hub",
   "iot_class": "assumed_state",
   "requirements": [],
-  "version": "0.1.2"
+  "version": "0.1.3"
 }

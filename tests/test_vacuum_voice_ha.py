@@ -1783,6 +1783,93 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hass.states.get(entities["select"]).state, "turbo")
         self.assertEqual(self.calls, dispatched)
 
+    async def test_same_robot_pending_power_preserves_manual_edit(self) -> None:
+        from dataclasses import replace
+
+        router, _attrs = await self._start_busy_queue()
+        self.assertIsNone(router.engine.current.suction_level)
+        router.engine.tasks[1] = replace(router.engine.tasks[1], suction_level="quiet")
+        dispatched = list(self.calls)
+        self.hass.states.async_set(
+            self.ids["suction_level"],
+            "turbo",
+            {"options": ["quiet", "standard", "strong", "turbo"]},
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(router.engine.status, "halted")
+        self.assertEqual(router.engine.tasks, [])
+        self.assertEqual(self.hass.states.get(self.ids["suction_level"]).state, "turbo")
+        await self._native_busy_event({"completed": True})
+        self.assertEqual(self.calls, dispatched)
+
+    async def test_power_metadata_during_preparation_does_not_cancel_dispatch(
+        self,
+    ) -> None:
+        router = self.hass.data["vacuum_voice"]
+        entered, release, observed = (asyncio.Event() for _ in range(3))
+        control_intervention = router.control_intervention
+
+        def record_intervention(entity_id, state, old_state) -> None:
+            control_intervention(entity_id, state, old_state)
+            if (
+                entity_id == self.ids["suction_level"]
+                and state.attributes.get("friendly_name")
+                == "Renamed during preparation"
+            ):
+                observed.set()
+
+        async def held_mode(call) -> None:
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            self.contexts.append(call.context)
+            entity_id = call.data["entity_id"]
+            if entity_id == self.ids["cleaning_mode"]:
+                entered.set()
+                await release.wait()
+            self.hass.states.async_set(
+                entity_id,
+                call.data["option"],
+                dict(self.hass.states.get(entity_id).attributes),
+            )
+
+        self.hass.services.async_register("select", "select_option", held_mode)
+        with patch.object(
+            router, "control_intervention", side_effect=record_intervention
+        ):
+            submit = asyncio.create_task(
+                self.call(
+                    "clean",
+                    {
+                        "robot_entity_id": self.ids["vacuum"],
+                        "cleaning_mode": "vacuum_only",
+                        "target_type": "segments",
+                        "segments": [1],
+                        "suction_level": "quiet",
+                        "dry_run": False,
+                    },
+                )
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                generation = router.engine.generation
+                power = self.hass.states.get(self.ids["suction_level"])
+                self.hass.states.async_set(
+                    power.entity_id,
+                    power.state,
+                    {**power.attributes, "friendly_name": "Renamed during preparation"},
+                )
+                await asyncio.wait_for(observed.wait(), 2)
+                self.assertEqual(router.engine.generation, generation)
+                self.assertIsNotNone(router.engine.current)
+            finally:
+                release.set()
+                response = await submit
+        await self.hass.async_block_till_done()
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(
+            [call[2].get("option") for call in self.calls], ["sweeping", "quiet", None]
+        )
+        self.assertEqual(self.calls[-1][1], "vacuum_clean_segment")
+
     async def test_cleangenius_unavailable_remains_fail_closed(self) -> None:
         from homeassistant.helpers import entity_registry as er
 

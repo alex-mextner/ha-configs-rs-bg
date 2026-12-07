@@ -34,9 +34,11 @@ class NavigationHold:
         schedule: Callable[[float, Callable[[], None]], asyncio.TimerHandle],
         spawn: Callable[[Coroutine[None, None, None]], asyncio.Task[None]],
         send: Callable[[str, tuple[str, bool], Callable[[], bool]], Awaitable[bool]],
+        cancelled: Callable[[tuple[str, str, str, bool] | None], None] | None = None,
     ) -> None:
         """Inject the event-loop clock and normal guarded navigation dispatch."""
         self.clock, self.schedule, self.spawn, self.send = clock, schedule, spawn, send
+        self.cancelled = cancelled
         self.identity: tuple[str, str, str, bool] | None = None
         self.started = self.last_seen = 0.0
         self.active = False
@@ -48,7 +50,10 @@ class NavigationHold:
     def cancel(self) -> None:
         """Invalidate pending callbacks and cancel this hold's in-flight call."""
         self._generation += 1
+        identity = self.identity
         self.identity, self.active = None, False
+        if self.cancelled is not None:
+            self.cancelled(identity)
         for handle in (self._next, self._expiry):
             if handle is not None:
                 handle.cancel()

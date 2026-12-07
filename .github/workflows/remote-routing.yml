@@ -99,6 +99,7 @@ jobs:
             tests/ekf_appliances/test_mode_press_boundaries.py \
             tests/ekf_appliances/test_native_ir.py \
             tests/ekf_appliances/test_navigation_hold.py \
+            tests/ekf_appliances/test_browser_navigation.py \
             tests/ekf_appliances/test_navigation_hold_runtime.py \
             tests/ekf_appliances/test_native_mode_observation.py \
             tests/ekf_appliances/test_paired_media.py \

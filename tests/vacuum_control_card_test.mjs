@@ -935,3 +935,154 @@ test("stub configuration stays unbound while the supported catalog is unavailabl
     assert.deepEqual(Card.getStubConfig(hass), { type: "custom:vacuum-control-card" });
   }
 });
+
+test("a waiting card discloses whole-queue cancellation while preserving its fixed robot guard", async () => {
+  const card = controller();
+  for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+  const task = { target_type: "all", cleaning_mode: "vacuum_only" };
+  card._sensor = { attributes: {
+    queue: ["vacuum.first", robot.entity_id, "vacuum.third"].map((robot_entity_id) => ({ ...task, robot_entity_id })),
+    queue_robot_entity_id: "vacuum.first", queue_status: "running",
+  } };
+  withDocument(() => card._updateActiveQueue());
+  assert.equal(card._els.active.children.length, 1);
+  assert.equal(card._els.cancel.textContent, "Отменить всю очередь");
+  assert.match(card._els["cancel-note"].textContent, /все.*пылесосов/i);
+  assert.match(card._els["cancel-note"].textContent, /Текущая уборка продолжится/);
+  const requests = [];
+  card._hass.callWS = async (request) => {
+    requests.push(structuredClone(request));
+    return { response: { ok: true } };
+  };
+  await card._cancel();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id });
+});
+
+test("closed compact cards expose halted and unconfirmed status only for their queue owner", () => {
+  const card = controller();
+  card._opened = false;
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open"]) card._els[id] = element();
+  card._els["settings-panel"] = { update() {} };
+  card._updateActiveQueue = () => { throw new Error("Closed popup must not be updated"); };
+  card._hass.states[robot.entity_id].attributes.battery_level = 96;
+  const attrs = { robots: [robot], queue: [], queue_robot_entity_id: robot.entity_id };
+  card._hass.states["sensor.vacuum_voice"] = { state: "ready", attributes: attrs };
+  for (const [status, label] of [["halted", "План приостановлен"], ["unconfirmed", "Результат не подтверждён"]]) {
+    attrs.queue_status = status;
+    card.hass = card._hass;
+    assert.ok(card._els["card-state"].textContent.startsWith(label));
+    assert.ok(card._els.open.attributes["aria-label"].includes(label));
+    assert.match(card._els["card-state"].textContent, /На базе · 96%/);
+  }
+  attrs.queue_robot_entity_id = "vacuum.other";
+  card.hass = card._hass;
+  assert.ok(card._els["card-state"].textContent.startsWith("На базе"));
+  assert.doesNotMatch(card._els.open.attributes["aria-label"], /не подтверждён|приостановлен/);
+  attrs.queue_robot_entity_id = robot.entity_id;
+  attrs.queue_status = "completed";
+  card.hass = card._hass;
+  assert.ok(card._els["card-state"].textContent.startsWith("На базе"));
+});
+
+test("closed compact cards retain a legacy queue owner across a running-to-halted update", () => {
+  const card = controller();
+  card._opened = false;
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open"]) card._els[id] = element();
+  card._els["settings-panel"] = { update() {} };
+  const attrs = { robots: [robot], queue: [{ robot_entity_id: robot.entity_id }], queue_status: "running" };
+  card._hass.states["sensor.vacuum_voice"] = { state: "ready", attributes: attrs };
+  card.hass = card._hass;
+  attrs.queue = [];
+  attrs.queue_status = "halted";
+  card.hass = card._hass;
+  assert.match(card._els["card-state"].textContent, /^План приостановлен/);
+  attrs.queue_status = "idle";
+  card.hass = card._hass;
+  assert.doesNotMatch(card._els.open.attributes["aria-label"], /приостановлен/);
+});
+
+test("rejected preflight restores rendered zone coordinates before a retry submits them", async () => {
+  let card, pending, stored, rendered, calls;
+  withDocument(() => {
+    card = mapController();
+    card._renderZones = Card.prototype._renderZones;
+    card._addZone();
+    card._renderZones();
+    stored = [...card._draft[0].task.zone[0]];
+    rendered = () => {
+      const shape = card._els["zone-layer"].children[0].children[0].attributes;
+      const x = Number(shape.x), y = Number(shape.y);
+      return [x, y, x + Number(shape.width), y + Number(shape.height)];
+    };
+    const zoneTarget = { closest() { return { dataset: { zoneId: String(card._draft[0].id) } }; } };
+    card._mapDown(event(1, 180, 140, zoneTarget));
+    card._mapMove(event(1, 220, 160, zoneTarget));
+    assert.ok(card._zonePreview);
+    assert.notDeepEqual(rendered(), model.zoneToMap(stored, card._calibration));
+    assert.deepEqual(card._draft[0].task.zone[0], stored);
+    calls = [];
+    card._call = async (_service, data) => {
+      calls.push(structuredClone(data));
+      return { ok: calls.length > 1, message: calls.length === 1 ? "План отклонён" : "Готово" };
+    };
+    pending = card._submit("vacuum_only");
+  });
+  await pending;
+  assert.equal(card._zonePreview, undefined);
+  assert.deepEqual(rendered(), model.zoneToMap(stored, card._calibration));
+  assert.deepEqual(calls[0].tasks[0].zone[0], stored);
+  assert.equal(card._draft.length, 1);
+  withDocument(() => { pending = card._submit("vacuum_only"); });
+  await pending;
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].dry_run, true);
+  assert.equal(calls[2].dry_run, false);
+  assert.deepEqual(calls[1].tasks[0].zone[0], stored);
+  assert.deepEqual(calls[2].tasks[0].zone[0], stored);
+});
+
+test("map deadline exposes Retry and then reloads the same geometry identity", async (t) => {
+  const card = controller();
+  card._opened = true;
+  let expire, calls = 0, rendered = 0;
+  t.mock.method(globalThis, "setTimeout", (callback) => { expire = callback; return 1; });
+  t.mock.method(globalThis, "clearTimeout", () => {});
+  card._renderMap = () => { rendered += 1; };
+  card._hass.fetchWithAuth = async () => {
+    calls += 1;
+    return calls === 1 ? new Promise(() => {}) : { ok: true, async json() { return mapData; } };
+  };
+  const pending = card._loadMap();
+  assert.equal(card._els["map-message"].textContent, "Карта загружается…");
+  assert.equal(card._els["retry-map"].hidden, true);
+  assert.equal(typeof expire, "function", "Map loading must be bounded");
+  expire();
+  await pending;
+  assert.match(card._els["map-message"].textContent, /дождаться данных карты/);
+  assert.equal(card._els["retry-map"].hidden, false);
+  assert.equal(card._geometry, undefined);
+  card._geometryKey = undefined;
+  await card._loadMap();
+  assert.equal(calls, 2);
+  assert.equal(rendered, 1);
+  assert.equal(card._els["map-note"].hidden, true);
+  assert.equal(card._els["retry-map"].hidden, true);
+});
+
+test("an unbound compact card never claims a legacy unresolved queue result", () => {
+  const card = controller();
+  card._selected = undefined;
+  card._robots = [];
+  card._config = { catalog_entity: "sensor.vacuum_voice" };
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open",
+    "active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+  for (const status of ["halted", "unconfirmed"]) {
+    card._sensor = { attributes: { queue: [], queue_status: status } };
+    card._updateSummary();
+    withDocument(() => card._updateActiveQueue());
+    assert.equal(card._els["card-state"].textContent, "Укажите пылесос в настройках карточки");
+    assert.doesNotMatch(card._els.open.attributes["aria-label"], /приостановлен|не подтверждён/);
+    assert.equal(card._els["active-section"].hidden, true);
+  }
+});

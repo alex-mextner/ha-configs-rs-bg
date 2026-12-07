@@ -602,13 +602,15 @@ class Router:
 
     @callback
     def _suction_transition(self, entity_id: str, state: Any, old_state: Any) -> bool:
+        # Metadata changes are not manual power edits, including while the
+        # current dispatch is still preparing its requested mode and power.
+        if old_state and old_state.state == state.state:
+            return False
         current = self.engine.current
-        task = current
-        if not self._is_current_control(entity_id, "suction_level"):
-            # An idle pending robot need not already use its planned power.
-            # Only an actual value change can override that queued selection.
-            if old_state and old_state.state == state.state:
-                return False
+        task = current if self._is_current_control(entity_id, "suction_level") else None
+        if task is None or task.suction_level is None:
+            # A later step may set power on this robot or another one. Preserve
+            # an explicit manual edit before that queued selection overwrites it.
             registry = er.async_get(self.hass)
             task = next(
                 (
