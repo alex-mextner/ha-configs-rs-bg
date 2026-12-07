@@ -77,6 +77,7 @@ class Engine:
         self.status = "idle"
         self.message = "Очередь пуста."
         self.tasks: list[CleanTask] = []
+        self.queue_robot_entity_id: str | None = None
         self.index = 0
         self.context: Any = None
         self.generation = 0
@@ -103,6 +104,7 @@ class Engine:
         """Expose queue progress without secrets or request bodies."""
         return {
             "queue_status": self.status,
+            "queue_robot_entity_id": self.queue_robot_entity_id,
             "queue": [task.as_dict() for task in self.tasks[self.index :]],
             "queue_message": self.message,
         }
@@ -157,6 +159,7 @@ class Engine:
                 else "Очередь пуста.",
                 "plan": [],
             }
+        self.queue_robot_entity_id = tasks[0].robot_entity_id
         self.halt("Очередь отменена. Текущая уборка физически не остановлена.")
         return {"ok": True, "status": "cancelled", "message": self.message, "plan": []}
 
@@ -188,6 +191,7 @@ class Engine:
         self.tasks = []
         self.context = None
         self.status = "idle"
+        self.queue_robot_entity_id = None
 
     def _validate_plan(self, tasks: list[CleanTask]) -> None:
         if not 0 < len(tasks) <= MAX_STEPS:
@@ -294,6 +298,7 @@ class Engine:
             self.generation,
             self.context,
         )
+        self.queue_robot_entity_id = task.robot_entity_id
         # No history event may observe the previous job's evidence after publication.
         self.started = self.finished = False
         self.started_at = time.time()

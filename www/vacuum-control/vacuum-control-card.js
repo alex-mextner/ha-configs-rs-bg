@@ -23,6 +23,7 @@ const QUEUE_STATES = {
   cancelled: "План отменён", completed: "План выполнен",
   rejected: "План не запущен", unconfirmed: "Результат не подтверждён",
 };
+const TERMINAL_QUEUE_STATES = new Set(["halted", "cancelled", "completed", "rejected", "unconfirmed"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 let entrySequence = 0;
 
@@ -133,7 +134,7 @@ export class VacuumControlCard extends HTMLElement {
       ".map-label{font-weight:550;fill:var(--primary-text-color,#19232f);paint-order:stroke;stroke:var(--card-background-color,#fff);stroke-width:2px;vector-effect:non-scaling-stroke;stroke-linejoin:round;pointer-events:none;text-anchor:middle;dominant-baseline:middle}",
       ".zone-shape{fill:#e7a43430;stroke:#d28a0c;stroke-width:2;stroke-dasharray:5 3;vector-effect:non-scaling-stroke;cursor:move}",
       ".zone-handle{fill:var(--card-background-color,#fff);stroke:#c47f0b;stroke-width:2;vector-effect:non-scaling-stroke;cursor:nwse-resize}",
-      ".zone-label{fill:#88580b;font-weight:600;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#fff);stroke-width:3px;text-anchor:middle}",
+      ".zone-label{fill:var(--primary-text-color,#19232f);font-weight:600;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#fff);stroke-width:3px;text-anchor:middle}",
       ".map-note{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:.88rem;line-height:1.5}",
       ".gesture-hint{font-size:.74rem;color:var(--secondary-text-color,#657280);margin:7px 1px 12px;line-height:1.35}",
       ".plan-head{display:flex;align-items:center;gap:8px;margin:3px 0 7px}.plan-head h3{font-size:.95rem;margin:0;flex:1}.count{font-size:.75rem;font-weight:400;color:var(--secondary-text-color,#657280)}",
@@ -154,7 +155,7 @@ export class VacuumControlCard extends HTMLElement {
       ".power{display:flex;align-items:center;gap:10px;font-size:.82rem;margin-bottom:9px}.power label{flex:1}.power select{width:62%;min-width:0}",
       ".launches{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.launch{display:flex;justify-content:center;align-items:center;gap:7px;min-height:46px;border-radius:12px;padding:10px 6px;border:1px solid var(--primary-color,#168c9e);font-weight:600;font-size:.88rem;background:var(--card-background-color,#fff);color:var(--primary-color,#168c9e)}",
       ".launch.wet{background:var(--primary-color,#168c9e);color:var(--text-primary-color,#fff)}.mode-note{font-size:.74rem;line-height:1.35;color:var(--secondary-text-color,#657280);margin:7px 0 0}",
-      ".wet-requirement{display:flex;align-items:center;gap:12px;padding:10px 12px;margin:0 0 10px;border:1px solid #b8d9df;border-radius:14px;background:#e9f5f780;grid-column:1/-1}.wet-requirement svg{width:90px;height:60px;flex:none}.wet-requirement p{font-size:.8rem;line-height:1.4;margin:0}.wet-requirement small{display:block;font-size:.73rem;color:var(--secondary-text-color,#657280);margin-top:3px}",
+      ".wet-requirement{display:flex;align-items:center;gap:12px;padding:10px 12px;margin:0 0 10px;border:1px solid var(--divider-color,#b8d9df);border-radius:14px;background:color-mix(in srgb,var(--primary-color,#168c9e) 12%,var(--card-background-color,#fff));grid-column:1/-1}.wet-requirement svg{width:90px;height:60px;flex:none}.wet-requirement p{font-size:.8rem;line-height:1.4;margin:0}.wet-requirement small{display:block;font-size:.73rem;color:var(--secondary-text-color,#657280);margin-top:3px}",
       ".drag-label{position:fixed;z-index:10;pointer-events:none;padding:9px 13px;border-radius:12px;background:var(--primary-color,#168c9e);color:white;font-size:.85rem;box-shadow:0 6px 20px #0003;max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
       "@media(min-width:700px){.workspace{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(230px,1fr);column-gap:18px}.map-frame{height:390px}.plan-column{padding-top:5px}.footer{display:grid;grid-template-columns:minmax(180px,.8fr) minmax(260px,1fr);gap:12px;align-items:center}.power{margin:0}.mode-note{grid-column:1/-1;margin:0}.message,.active{grid-column:1/-1}}",
       "@media(prefers-reduced-motion:reduce){.room-shape{transition:none}}",
@@ -178,7 +179,7 @@ export class VacuumControlCard extends HTMLElement {
       '<section class="plan-column" aria-labelledby="plan-title"><div class="plan-head"><h3 id="plan-title">Порядок уборки <span class="count" id="count"></span></h3><button class="text-button" id="clear" type="button">Очистить</button></div>',
       '<ol class="draft" id="draft" aria-label="Порядок уборки"></ol><p class="empty-plan" id="draft-note">План пуст — будет убран весь текущий этаж. Добавьте комнаты касанием карты.</p></section>',
       '<div id="message" class="message" role="status" aria-live="polite" hidden></div>',
-      '<details id="active-section" class="active" hidden><summary id="queue-state">Текущий план</summary><ol id="active"></ol>',
+      '<details id="active-section" class="active" hidden><summary id="queue-state" aria-live="polite">Текущий план</summary><ol id="active"></ol>',
       '<button class="small-button" id="cancel" type="button">Отменить оставшиеся шаги</button><p class="subtle" id="cancel-note">Текущая уборка продолжится.</p></details>',
       '</div>',
       '<footer class="footer"><div id="wet-requirement" class="wet-requirement" hidden><svg viewBox="0 0 108 70" role="img" aria-label="Пылесос и две съёмные моющие насадки"><defs><linearGradient id="robot-shade" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#dce8eb"/></linearGradient></defs><ellipse cx="31" cy="60" rx="25" ry="4" fill="#bcced5" opacity=".4"/><circle cx="31" cy="32" r="27" fill="url(#robot-shade)" stroke="#acbec6" stroke-width="1.5"/><path d="M8 37h46" fill="none" stroke="#a6bcc4" stroke-width="1.5"/><circle cx="31" cy="22" r="8" fill="#d7e4e8" stroke="#a2b9c2"/><circle cx="31" cy="22" r="4" fill="#f7fafb"/><rect x="27" y="8" width="8" height="3" rx="1.5" fill="#849ca6"/><path d="m49 51 10 7m-47-7-9 7" stroke="#a9bec7" stroke-width="2" stroke-linecap="round"/><g fill="#bee4e8" stroke="#65a6b1" stroke-width="1.5"><circle cx="79" cy="22" r="13"/><circle cx="89" cy="51" r="13"/></g><g fill="none" stroke="#8abcc5" stroke-width="1" stroke-dasharray="2 2"><circle cx="79" cy="22" r="8"/><circle cx="89" cy="51" r="8"/></g></svg><p>Для влажной уборки установите моющие насадки<small>Сейчас доступна сухая уборка.</small></p></div><div class="power"><label for="suction">Мощность</label><select id="suction"></select></div>',
@@ -345,6 +346,8 @@ export class VacuumControlCard extends HTMLElement {
     const levels = robot?.suction_levels ?? [];
     if (this._suction === undefined) {
       this._suction = levels.includes(robot?.suction_level) ? robot.suction_level : "";
+    } else if (this._suction && !levels.includes(this._suction)) {
+      this._suction = "";
     }
     const signature = JSON.stringify([levels, this._suction]);
     if (signature === this._powerSignature) return;
@@ -353,10 +356,6 @@ export class VacuumControlCard extends HTMLElement {
     for (const level of levels) {
       const option = node("option", SUCTION_LABELS[level] ?? level);
       option.value = level; options.push(option);
-    }
-    if (this._suction && !levels.includes(this._suction)) {
-      const option = node("option", (SUCTION_LABELS[this._suction] ?? this._suction) + " · недоступна");
-      option.value = this._suction; option.disabled = true; options.push(option);
     }
     this._els.suction.replaceChildren(...options);
     this._els.suction.value = this._suction;
@@ -416,6 +415,10 @@ export class VacuumControlCard extends HTMLElement {
       });
       const title = svgNode("title"); title.textContent = catalog.get(id).name;
       path.append(title);
+      path.addEventListener("click", (event) => {
+        // Pointer gestures already commit on release; assistive activation has no pointer sequence.
+        if (event.detail === 0) this._addRoom(id);
+      });
       path.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault(); this._addRoom(id);
@@ -529,11 +532,21 @@ export class VacuumControlCard extends HTMLElement {
         zoneToMap(entry.task.zone[0], this._calibration);
       const [x0, y0, x1, y1] = zone;
       const group = svgNode("g");
-      group.append(svgNode("rect", {
+      const shape = svgNode("rect", {
         x: x0, y: y0, width: x1 - x0, height: y1 - y0,
         class: "zone-shape", "data-zone-id": entry.id,
-        tabindex: "0", role: "button", "aria-label": entry.label + ". Перетащите зону или её углы.",
-      }));
+        tabindex: "0", role: "button", "aria-pressed": this._activeZone === entry.id,
+        "aria-label": entry.label + ". Стрелки — перемещение, Shift и стрелки — размер.",
+      });
+      shape.addEventListener("click", (event) => {
+        if (event.detail === 0) this._selectZone(entry.id);
+      });
+      shape.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault(); this._selectZone(entry.id);
+        } else this._zoneKey(event, entry.id);
+      });
+      group.append(shape);
       const label = svgNode("text", {
         x: (x0 + x1) / 2, y: y0 + 18 / pixelScale, class: "zone-label", "font-size": 11 / pixelScale,
       });
@@ -549,6 +562,37 @@ export class VacuumControlCard extends HTMLElement {
       nodes.push(group);
     });
     this._els["zone-layer"].replaceChildren(...nodes);
+  }
+
+  _focusZone(entryId) {
+    this._els["zone-layer"].querySelector('.zone-shape[data-zone-id="' + entryId + '"]')?.focus();
+  }
+
+  _selectZone(entryId) {
+    if (this._busy) return;
+    this._activeZone = entryId;
+    this._renderZones();
+    this._focusZone(entryId);
+  }
+
+  _zoneKey(event, entryId) {
+    const direction = {
+      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+    }[event.key];
+    if (!direction || this._busy || !this._geometry || !this._calibration) return;
+    const entry = this._draft.find((item) => item.id === entryId);
+    if (!entry || !targetIsFresh(entry.task, this._robot())) return;
+    event.preventDefault();
+    this._activeZone = entryId;
+    const { width, height } = this._geometry;
+    this._previewZone({
+      id: entryId, startMap: [0, 0], corner: event.shiftKey ? 2 : undefined,
+      zone: zoneToMap(entry.task.zone[0], this._calibration),
+    }, [direction[0] * width * .02 / this._view.scale, direction[1] * height * .02 / this._view.scale]);
+    this._commitZone(entryId);
+    this._zonePreview = undefined;
+    this._renderZones();
+    this._focusZone(entryId);
   }
 
   _roomName(id) {
@@ -582,7 +626,7 @@ export class VacuumControlCard extends HTMLElement {
       this._draft = insertDraft(this._draft, entry);
       this._activeZone = entry.id;
       this._afterDraftChange();
-      this._message("Перетащите зону или измените её размер за углы.");
+      this._message("Перетащите зону или её углы. На клавиатуре: стрелки — перемещение, Shift и стрелки — размер.");
     } catch (error) { this._message(error.message, true); }
   }
 
@@ -742,15 +786,20 @@ export class VacuumControlCard extends HTMLElement {
     const attrs = this._sensor?.attributes ?? {};
     const queue = Array.isArray(attrs.queue) ? attrs.queue : [];
     const status = attrs.queue_status ?? "idle";
-    const ownsQueue = queue.some((item) => item.robot_entity_id === this._selected);
-    this._els["active-section"].hidden = !ownsQueue;
-    this._els.cancel.hidden = !ownsQueue;
-    this._els["cancel-note"].hidden = !ownsQueue;
+    const tasks = queue.filter((item) => item.robot_entity_id === this._selected);
+    if (Object.hasOwn(attrs, "queue_robot_entity_id")) this._lastQueueRobot = attrs.queue_robot_entity_id;
+    else if (queue.length) this._lastQueueRobot = queue[0].robot_entity_id;
+    else if (status === "idle") this._lastQueueRobot = undefined;
+    const ownsResult = this._lastQueueRobot === this._selected && status !== "idle";
+    const canCancel = tasks.length > 0 && !TERMINAL_QUEUE_STATES.has(status);
+    this._els["active-section"].hidden = !tasks.length && !ownsResult;
+    this._els.cancel.hidden = !canCancel;
+    this._els["cancel-note"].hidden = !canCancel;
     this._els["queue-state"].textContent = attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
-    const signature = JSON.stringify(queue);
+    const signature = JSON.stringify(tasks);
     if (signature === this._queueSignature) return;
     this._queueSignature = signature;
-    this._els.active.replaceChildren(...queue.map((task) => {
+    this._els.active.replaceChildren(...tasks.map((task) => {
       const label = task.label || (task.target_type === "all" ? "Весь этаж" :
         task.target_type === "zone" ? "Зона" : (task.segments ?? []).map((id) => this._roomName(id)).join(", "));
       return node("li", label + " · " + (MODES[task.cleaning_mode] ?? ""));

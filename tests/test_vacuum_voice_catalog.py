@@ -96,6 +96,49 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(robot.rooms[0].id, 1)
         self.assertTrue(robot.ready)
 
+    def test_bound_floor_preserves_configured_legacy_name_as_alias(self) -> None:
+        config = {"vacuum.robot_vacuum": {"floor": "Основной этаж"}}
+        robot = self.catalog(config)[0]
+        self.assertEqual(robot.floor, "Первый этаж")
+        self.assertIn("Основной этаж", robot.floor_aliases)
+
+    def test_map_room_aliases_override_legacy_numeric_key_spellings(self) -> None:
+        for legacy_key, map_key in (("1", 1), (1, "1")):
+            with self.subTest(legacy_key=legacy_key, map_key=map_key):
+                config = {
+                    "vacuum.robot_vacuum": {
+                        "room_aliases": {legacy_key: ["Старое имя"]},
+                        "maps": {"7": {"room_aliases": {map_key: ["Новое имя"]}}},
+                    }
+                }
+                aliases = self.catalog(config)[0].rooms[0].aliases
+                self.assertIn("Новое имя", aliases)
+                self.assertNotIn("Старое имя", aliases)
+
+    def test_dock_buttons_use_the_installed_native_global_keys(self) -> None:
+        for key in ("self_clean", "manual_drying"):
+            entry = Item(**vars(self.entries[0]))
+            entry.entity_id = f"button.robot_{key}"
+            entry.domain = "button"
+            entry.unique_id = f"mac_{key}"
+            entry.translation_key = key
+            self.entries.append(entry)
+            self.states[entry.entity_id] = Item(state="unknown", attributes={})
+            segment = Item(**vars(entry))
+            segment.entity_id = f"button.robot_room_1_{key}"
+            segment.unique_id = f"mac_room_1_{key}"
+            self.entries.append(segment)
+            self.states[segment.entity_id] = self.states[entry.entity_id]
+        buttons = {
+            item["key"]: item
+            for item in self.catalog()[0].controls
+            if item["kind"] == "button" and item["group"] == "dock"
+        }
+        self.assertEqual(set(buttons), {"self_clean", "manual_drying"})
+        for key, item in buttons.items():
+            self.assertEqual(item["entity_id"], f"button.robot_{key}")
+            self.assertTrue(item["available"])
+
     def test_numeric_floor_level_supplies_russian_ordinal_alias(self) -> None:
         self.floors["floor"] = Item(name="1", level=1, aliases=set())
         robot = self.catalog()[0]

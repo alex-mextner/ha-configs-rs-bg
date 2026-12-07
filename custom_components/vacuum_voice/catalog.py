@@ -499,15 +499,24 @@ def _map_properties(
     floor_id, floor = _map_floor(sources, entry, device, map_config, vacuum)
     room_config = {
         "room_aliases": {
-            **legacy.get("room_aliases", {}),
-            **map_config.get("room_aliases", {}),
+            **{
+                str(key): value for key, value in legacy.get("room_aliases", {}).items()
+            },
+            **{
+                str(key): value
+                for key, value in map_config.get("room_aliases", {}).items()
+            },
         },
         "room_areas": map_config.get("room_areas", {}),
     }
     return {
         "floor": floor.name if floor else legacy.get("floor", ""),
         "floor_aliases": _names(
-            [*_floor_aliases(floor), *legacy.get("floor_aliases", [])]
+            [
+                *_floor_aliases(floor),
+                legacy.get("floor"),
+                *legacy.get("floor_aliases", []),
+            ]
         ),
         "rooms": _rooms(selected.rooms, room_config, sources.areas, floor_id),
         "zones": _zones(override, selected.source_map_id),

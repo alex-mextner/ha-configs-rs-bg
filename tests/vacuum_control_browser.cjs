@@ -115,6 +115,20 @@ async function verifyLayout() {
   log(evidence.checks.at(-1));
 }
 
+async function verifyAccessibleRoomActivation() {
+  const room = page.getByRole("button", { name: "Добавить Кухня в план", exact: true });
+  await room.dispatchEvent("click", { detail: 0 });
+  assert.deepEqual(await draftIds(), [1]);
+  await page.getByRole("button", { name: "Очистить", exact: true }).click();
+  for (const key of ["Enter", "Space"]) {
+    await room.press(key);
+    assert.deepEqual(await draftIds(), [1], key + " must add one room");
+    await page.getByRole("button", { name: "Очистить", exact: true }).click();
+  }
+  evidence.checks.push("Assistive synthesized click and Enter/Space activate each room exactly once");
+  log(evidence.checks.at(-1));
+}
+
 async function verifyPinch(cdp) {
   const map = await page.locator("#map-svg").boundingBox();
   const center = { x: map.x + map.width / 2, y: map.y + map.height / 2 };
@@ -165,10 +179,118 @@ async function verifyOrder(cdp) {
   await screenshot("mobile-ordered-plan.png");
 }
 
+async function verifyKeyboardZone() {
+  const zone = page.locator(".zone-shape").last();
+  const coordinates = () => zone.evaluate((element) => {
+    const x = Number(element.getAttribute("x")), y = Number(element.getAttribute("y"));
+    return [x, y, x + Number(element.getAttribute("width")), y + Number(element.getAttribute("height"))];
+  });
+  const before = await coordinates();
+  await zone.press("ArrowRight");
+  const moved = await coordinates();
+  assert.ok(moved[0] > before[0]);
+  assert.ok(Math.abs((moved[2] - moved[0]) - (before[2] - before[0])) < 1e-9,
+    "Moving a zone must preserve its rendered width within floating-point precision");
+  assert.equal(await zone.evaluate((element) => element.getRootNode().activeElement === element), true);
+  await zone.press("Shift+ArrowDown");
+  const resized = await coordinates();
+  assert.ok(Math.abs(resized[1] - moved[1]) < 1e-9,
+    "Resizing the bottom edge must preserve the rendered top edge within floating-point precision");
+  assert.ok(resized[3] > moved[3]);
+  assert.equal(await zone.evaluate((element) => element.getRootNode().activeElement === element), true);
+  await zone.press("ArrowLeft");
+  await zone.press("Shift+ArrowUp");
+  evidence.checks.push("Keyboard arrows move zones, Shift+arrows resize them and focus survives each update");
+  log(evidence.checks.at(-1));
+}
+
+async function verifySuctionFallback() {
+  const levels = await page.evaluate(() => {
+    const previous = [...window.fixtureRobot.suction_levels];
+    window.fixtureRobot.suction_levels = [];
+    window.fixtureCard.hass = window.fixtureHass;
+    return previous;
+  });
+  const power = page.getByRole("combobox", { name: "Мощность", exact: true });
+  assert.equal(await power.inputValue(), "");
+  assert.equal(await power.isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Сухая", exact: true }).isEnabled(), true);
+  await page.evaluate((previous) => {
+    window.fixtureRobot.suction_levels = previous;
+    window.fixtureCard.hass = window.fixtureHass;
+  }, levels);
+  assert.equal(await power.inputValue(), "");
+  assert.equal(await power.isEnabled(), true);
+  await power.selectOption("standard");
+  evidence.checks.push("Suction capability loss keeps a valid current-power fallback and recovers on restoration");
+  log(evidence.checks.at(-1));
+}
+
+async function verifyTerminalQueueResults() {
+  await page.evaluate(() => {
+    Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
+      queue: [{ robot_entity_id: "vacuum.fixture", target_type: "all", cleaning_mode: "vacuum_only" }],
+      queue_robot_entity_id: "vacuum.fixture", queue_status: "running", queue_message: "Выполняется",
+    });
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await page.locator("#active-section").isVisible(), true);
+  for (const status of ["halted", "unconfirmed"]) {
+    await page.evaluate((value) => {
+      Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
+        queue: [], queue_status: value, queue_message: "Результат уборки не подтверждён. План остановлен.",
+      });
+      window.fixtureCard.hass = window.fixtureHass;
+    }, status);
+    assert.equal(await page.locator("#active-section").isVisible(), true);
+    assert.match(await page.locator("#queue-state").textContent(), /не подтверждён/);
+    assert.equal(await page.locator("#cancel").isVisible(), false);
+  }
+  await page.locator("#queue-state").scrollIntoViewIfNeeded();
+  await screenshot("mobile-terminal-result.png");
+  await page.evaluate(() => {
+    window.fixtureHass.states["sensor.vacuum_voice"].attributes.queue_robot_entity_id = "vacuum.other";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await page.locator("#active-section").isVisible(), false);
+  await page.evaluate(() => {
+    Object.assign(window.fixtureHass.states["sensor.vacuum_voice"].attributes, {
+      queue: [], queue_robot_entity_id: null, queue_status: "idle", queue_message: "",
+    });
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  evidence.checks.push("Empty halted/unconfirmed plans keep their explanation on the owning vacuum and hide cancellation");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySettings() {
   await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
   await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
-  assert.equal(await page.getByRole("switch", { name: "Усиление на коврах", exact: true }).isChecked(), true);
+  const carpet = page.getByRole("switch", { name: "Усиление на коврах", exact: true });
+  assert.equal(await carpet.isChecked(), true);
+  await carpet.focus();
+  await page.evaluate(() => {
+    window.fixtureHass.states["switch.fixture_carpet"].state = "off";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await carpet.isChecked(), false, "Focused switches must show external HA changes");
+  const volume = page.getByRole("spinbutton", { name: "Громкость пылесоса", exact: true });
+  await volume.focus();
+  await page.evaluate(() => {
+    window.fixtureHass.states["number.fixture_volume"].state = "75";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.equal(await volume.inputValue(), "65", "Focused text edits must not be overwritten");
+  await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).click();
+  assert.equal(await volume.inputValue(), "75", "Blur must reconcile deferred external values");
+  await page.evaluate(() => {
+    window.fixtureHass.states["switch.fixture_carpet"].state = "on";
+    window.fixtureHass.states["number.fixture_volume"].state = "65";
+    window.fixtureCard.hass = window.fixtureHass;
+  });
+  assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
+  evidence.checks.push("Focused switches and deferred text fields reconcile external HA state without sending device commands");
+  log(evidence.checks.at(-1));
   const suction = page.getByRole("combobox", { name: "Сила всасывания", exact: true });
   assert.equal(await suction.inputValue(), "standard");
   assert.equal(await suction.locator("option:checked").textContent(), "Обычная");
@@ -191,6 +313,30 @@ async function verifySettings() {
   await page.locator("#pack-url").fill("https://fixture.invalid/changed.pkg");
   assert.equal(await page.locator("#prepared-package").isVisible(), false);
   evidence.checks.push("Settings rendering makes no device call; voice preparation is separate from installation and edits invalidate it");
+  log(evidence.checks.at(-1));
+}
+
+async function verifyDarkTheme() {
+  await page.getByRole("button", { name: "Вернуться к карте", exact: true }).click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
+  await verifyLayout();
+  evidence.darkTheme = await page.evaluate(() => {
+    const root = window.fixtureCard.shadowRoot;
+    return {
+      page: getComputedStyle(document.body).backgroundColor,
+      card: getComputedStyle(root.querySelector("dialog")).backgroundColor,
+      text: getComputedStyle(root.querySelector("dialog")).color,
+      wetNotice: getComputedStyle(root.querySelector("#wet-requirement")).backgroundColor,
+    };
+  });
+  await screenshot("mobile-dark-popup.png");
+  await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
+  await screenshot("mobile-dark-settings.png");
+  await page.getByRole("button", { name: "Вернуться к карте", exact: true }).click();
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await screenshot("mobile-dark-compact-card.png");
+  evidence.checks.push("Dark-theme compact card, map popup and settings captured with the same mobile layout checks");
   log(evidence.checks.at(-1));
 }
 
@@ -217,10 +363,15 @@ async function main() {
   await verifyLayout();
   await screenshot("mobile-empty-plan.png");
   const cdp = await context.newCDPSession(page);
+  await verifyAccessibleRoomActivation();
   await verifyPinch(cdp);
   await verifyOrder(cdp);
+  await verifyKeyboardZone();
+  await verifySuctionFallback();
+  await verifyTerminalQueueResults();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();
+  await verifyDarkTheme();
   assert.deepEqual(pageErrors, []);
   evidence.commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   evidence.sources = Object.fromEntries(files.map((name) => [

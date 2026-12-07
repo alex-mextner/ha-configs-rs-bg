@@ -181,6 +181,7 @@ function element() {
     disabled: false, hidden: false, textContent: "", dataset: {}, style: {}, children: [], attributes: {},
     setAttribute(key, value) { this.attributes[key] = value; },
     querySelectorAll() { return []; },
+    querySelector() { return null; },
     replaceChildren(...children) { this.children = children; },
     getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 }; },
     setPointerCapture() {}, hasPointerCapture() { return false; }, releasePointerCapture() {},
@@ -563,4 +564,163 @@ test("voice status distinguishes a reported language from an opaque installed pa
   assert.equal(voicePackStatus({ current_language: "Русский" }), "Текущий язык: Русский");
   assert.equal(voicePackStatus({ current_packet_id: "EN", current_language: null }), "Установлен пакет EN");
   assert.equal(voicePackStatus({}), "Текущий язык не передан пылесосом.");
+});
+
+
+test("focused switches follow external HA state without waiting for blur", () => {
+  const panel = Object.create(Settings.prototype);
+  const control = { entity_id: "switch.fixture_child_lock", kind: "switch", available: true };
+  const input = element();
+  panel._rows = new Map([[control.entity_id, { input, availability: element() }]]);
+  panel._pending = new Set(); panel.shadowRoot = { activeElement: null };
+  panel._hass = { states: { [control.entity_id]: { state: "on" } } };
+  panel._updateControl(control);
+  assert.equal(input.checked, true);
+  panel.shadowRoot.activeElement = input;
+  panel._hass.states[control.entity_id].state = "off";
+  panel._updateControl(control);
+  assert.equal(input.checked, false);
+});
+
+test("focused value edits stay intact until blur reconciles the latest HA value", () => {
+  const panel = Object.create(Settings.prototype);
+  const control = { entity_id: "number.fixture_volume", kind: "number", available: true };
+  const input = element(); input.value = "25";
+  panel._rows = new Map([[control.entity_id, { input, availability: element() }]]);
+  panel._pending = new Set(); panel.shadowRoot = { activeElement: input };
+  panel._hass = { states: { [control.entity_id]: { state: "75" } } };
+  panel._updateControl(control);
+  assert.equal(input.value, "25");
+  panel._updateControl(control, false);
+  assert.equal(input.value, "75");
+});
+
+function withDocument(action) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const createElement = () => ({
+    ...element(), listeners: {},
+    append(...children) { this.children.push(...children); },
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+  });
+  globalThis.document = { createElement, createElementNS: createElement };
+  try { return action(); }
+  finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+}
+
+test("lost suction capabilities fall back to current power without blocking either launch", () => {
+  withDocument(() => {
+    const card = controller();
+    card._updatePower();
+    assert.equal(card._suction, "standard");
+    card._robots[0].suction_levels = [];
+    card._updatePower();
+    card._updateButtons();
+    assert.equal(card._suction, "");
+    assert.equal(card._els.suction.value, "");
+    assert.equal(card._els.suction.disabled, true);
+    for (const mode of ["vacuum_only", "vacuum_and_mop"]) {
+      const tasks = model.launchTasks(card._robot(), mode, card._draft, card._suction);
+      assert.ok(tasks.every((task) => !Object.hasOwn(task, "suction_level")));
+    }
+    card._robots[0].suction_levels = ["quiet"];
+    card._updatePower();
+    card._updateButtons();
+    assert.equal(card._els.suction.disabled, false);
+    assert.equal(card._els.suction.value, "");
+  });
+});
+
+test("assistive room clicks add once while pointer follow-up clicks are ignored", () => {
+  withDocument(() => {
+    const card = controller(); card._draft = [];
+    card._geometry = geometry; card._applyView = () => {};
+    card._renderMap();
+    const room = card._els["room-layer"].children.find((path) => path.attributes["data-room-id"] === "1");
+    assert.equal(typeof room.listeners.click, "function");
+    room.listeners.click({ detail: 0 });
+    assert.deepEqual(card._draft.map((entry) => entry.task.segments), [[1]]);
+    room.listeners.click({ detail: 1 });
+    assert.equal(card._draft.length, 1);
+    room.listeners.keydown({ key: "Enter", preventDefault() {} });
+    assert.equal(card._draft.length, 2);
+    card._busy = true;
+    room.listeners.click({ detail: 0 });
+    assert.equal(card._draft.length, 2);
+  });
+});
+
+test("zone arrow keys move and Shift arrows resize with map bounds and freshness checks", () => {
+  const card = controller(); card._draft = [];
+  card._geometry = geometry;
+  card._calibration = geometryModule.calibrationFromGeometry(geometry);
+  card._addZone();
+  const id = card._draft[0].id;
+  const original = [...card._draft[0].task.zone[0]];
+  const key = (name, shiftKey = false) => ({ key: name, shiftKey, preventDefault() {} });
+  card._zoneKey(key("ArrowRight"), id);
+  const moved = [...card._draft[0].task.zone[0]];
+  assert.ok(moved[0] > original[0]);
+  assert.equal(moved[2] - moved[0], original[2] - original[0]);
+  card._zoneKey(key("ArrowRight", true), id);
+  const resized = [...card._draft[0].task.zone[0]];
+  assert.equal(resized[0], moved[0]);
+  assert.ok(resized[2] > moved[2]);
+  for (let index = 0; index < 100; index += 1) card._zoneKey(key("ArrowLeft"), id);
+  const edge = model.zoneToMap(card._draft[0].task.zone[0], card._calibration);
+  assert.ok(Math.abs(edge[0]) < .01);
+  assert.ok(edge[2] > edge[0]);
+  const before = [...card._draft[0].task.zone[0]];
+  card._busy = true;
+  card._zoneKey(key("ArrowRight"), id);
+  assert.deepEqual(card._draft[0].task.zone[0], before);
+  card._busy = false; card._robots[0].map_id = "new-map";
+  card._zoneKey(key("ArrowRight"), id);
+  assert.deepEqual(card._draft[0].task.zone[0], before);
+});
+
+test("terminal queue reasons remain visible only on their owning vacuum after tasks clear", () => {
+  withDocument(() => {
+    for (const status of ["halted", "unconfirmed", "completed", "cancelled"]) {
+      const card = controller();
+      for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+      card._sensor = { attributes: {
+        queue: [], queue_status: status, queue_message: "Terminal reason: " + status,
+        queue_robot_entity_id: robot.entity_id,
+      } };
+      card._updateActiveQueue();
+      assert.equal(card._els["active-section"].hidden, false, status);
+      assert.equal(card._els["queue-state"].textContent, "Terminal reason: " + status);
+      assert.equal(card._els.cancel.hidden, true);
+      assert.equal(card._els["cancel-note"].hidden, true);
+      assert.equal(card._els.active.children.length, 0);
+      card._selected = "vacuum.other";
+      card._updateActiveQueue();
+      assert.equal(card._els["active-section"].hidden, true);
+    }
+  });
+});
+
+test("legacy running-to-halted snapshots retain their observed owner without exposing other tasks", () => {
+  withDocument(() => {
+    const card = controller();
+    for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+    const task = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only" };
+    card._sensor = { attributes: {
+      queue: [task, { ...task, robot_entity_id: "vacuum.other" }], queue_status: "running",
+    } };
+    card._updateActiveQueue();
+    assert.equal(card._els.active.children.length, 1);
+    assert.equal(card._els.cancel.hidden, false);
+    Object.assign(card._sensor.attributes, { queue: [], queue_status: "halted", queue_message: "History missing" });
+    card._updateActiveQueue();
+    assert.equal(card._els["active-section"].hidden, false);
+    assert.equal(card._els["queue-state"].textContent, "History missing");
+    assert.equal(card._els.cancel.hidden, true);
+    Object.assign(card._sensor.attributes, { queue_status: "idle", queue_robot_entity_id: null });
+    card._updateActiveQueue();
+    assert.equal(card._els["active-section"].hidden, true);
+  });
 });

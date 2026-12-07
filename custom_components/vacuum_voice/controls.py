@@ -61,10 +61,8 @@ CONTROL_GROUPS = {
         "number": ("self_clean_area",),
         "button": (
             "start_auto_empty",
-            "start_washing",
-            "pause_washing",
-            "start_drying",
-            "stop_drying",
+            "self_clean",
+            "manual_drying",
         ),
     },
     "maintenance": {
