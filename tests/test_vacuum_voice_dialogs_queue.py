@@ -294,6 +294,115 @@ class DialogsQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.engine.status, "cancelled")
             self.assertEqual(self.engine.tasks, [])
 
+    async def _generic_launch(self) -> None:
+        request = self.payload("", 0, launch=True)
+        request["request"]["original_utterance"] = "Запусти навык Пылесос"
+        await self.dialogs.handle(request)
+
+    async def test_named_preview_consumes_fresh_global_privilege(self) -> None:
+        before = await self._start_replacement()
+        request = self.payload("проверь команду пропылесось кухню", 0, launch=True)
+        request["request"]["original_utterance"] = (
+            "Попроси Бориса проверь команду пропылесось кухню"
+        )
+        await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "complete")
+        self.assertTrue(self.dialogs.last_request["preview"])
+        self.assertEqual(self.engine.snapshot(), before)
+        await self._assert_lost_scope_refused(1)
+
+    async def test_rejected_named_request_consumes_fresh_global_privilege(self) -> None:
+        before = await self._start_replacement()
+        request = self.payload("убери неизвестную комнату", 0, launch=True)
+        request["request"]["original_utterance"] = (
+            "Попроси Бориса убери неизвестную комнату"
+        )
+        await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        self.assertEqual(self.engine.snapshot(), before)
+        await self._assert_lost_scope_refused(1)
+
+    async def test_generic_privilege_is_consumed_by_status(self) -> None:
+        await self._generic_launch()
+        before = await self._start_replacement()
+        await self.dialogs.handle(self.payload("статус", 1))
+        self.assertEqual(self.dialogs.last_request["status"], "complete")
+        self.assertEqual(self.engine.snapshot(), before)
+        await self._assert_lost_scope_refused(2)
+
+    async def test_generic_privilege_is_consumed_before_invocation_rejection(
+        self,
+    ) -> None:
+        await self._generic_launch()
+        before = await self._start_replacement()
+        request = self.payload("отмени очередь", 1)
+        request["request"]["original_utterance"] = "Попроси неизвестного отмени очередь"
+        await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        self.assertEqual(self.engine.snapshot(), before)
+        await self._assert_lost_scope_refused(2)
+
+    async def test_validated_generic_launch_allows_only_first_bare_cancel(self) -> None:
+        await self._generic_launch()
+        await self._start_replacement()
+        await self.dialogs.handle(self.payload("отмени очередь", 1))
+        self.assertEqual(self.dialogs.last_request["status"], "complete")
+        self.assertEqual(self.scopes[-1], {})
+        self.assertEqual(self.engine.status, "cancelled")
+        await self._start_replacement()
+        await self._assert_lost_scope_refused(2)
+
+    async def test_accepted_identity_survives_preview_and_rejected_utterances(
+        self,
+    ) -> None:
+        accepted = await self._start_owned_queue()
+        before = self.engine.snapshot()
+        await self.dialogs.handle(
+            self.payload("проверь команду Федор помой спальню", 2)
+        )
+        self.assertTrue(self.dialogs.last_request["preview"])
+        await self.dialogs.handle(self.payload("спасибо", 3))
+        self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        self.assertEqual(self.engine.snapshot(), before)
+        await self.dialogs.handle(self.payload("отмени очередь", 4))
+        self.assertEqual(self.scopes[-1], {"accepted_queue_id": accepted})
+        self.assertEqual(self.engine.status, "cancelled")
+
+    async def test_delayed_cancel_cannot_retain_global_privilege_after_rejection(
+        self,
+    ) -> None:
+        await self._generic_launch()
+        self.dialogs.timeout = 0.01
+        issued, settled = asyncio.Event(), asyncio.Event()
+        original_dispatch = self.backend.dispatch
+
+        async def dispatch(task, _valid, *, context=None) -> None:
+            self.backend.calls.append(task)
+            self.backend.contexts.append(context)
+            issued.set()
+            await settled.wait()
+
+        self.backend.dispatch = dispatch
+        tasks = self.core.plan_text("Борис убери кухню", self.backend.robots)
+        pending = asyncio.create_task(self.engine.submit(tasks, dry_run=False))
+        try:
+            await asyncio.wait_for(issued.wait(), 1)
+            reply = await self.dialogs.handle(self.payload("отмени очередь", 1))
+            self.assertIn("Команда принята к обработке", reply["response"]["text"])
+            self.assertEqual(self.engine.status, "cancelled")
+            record = self.dialogs.requests[("skill", "owner", "session", 1)]
+            self.assertFalse(record.task.done())
+            await self.dialogs.handle(self.payload("спасибо", 2))
+            self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        finally:
+            settled.set()
+            await asyncio.wait_for(pending, 1)
+            self.backend.dispatch = original_dispatch
+        result = await asyncio.wait_for(record.task, 1)
+        self.assertTrue(result["ok"], result)
+        await self._start_replacement()
+        await self._assert_lost_scope_refused(3)
+
     async def _expired_replacement(self) -> dict:
         clock = [1000.0]
         local_time = SimpleNamespace(

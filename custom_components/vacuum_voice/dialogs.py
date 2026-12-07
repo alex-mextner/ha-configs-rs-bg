@@ -116,15 +116,20 @@ def _specific_selector(words: list[str], robots: tuple[Robot, ...]) -> list[str]
     )
 
 
-def _launch_selector(original: str | None, robots: tuple[Robot, ...]) -> str | None:
+def _launch_scope(
+    original: str | None, robots: tuple[Robot, ...]
+) -> tuple[str | None, bool]:
+    """Only a validated generic launch grants a one-utterance global privilege."""
     if not original:
-        return None
+        return None, False
     target = _activation_prefix(tokens(original), launch=True)
     if not target:
-        return None
+        return None, False
     selector, _action = activation_target(" ".join(target), robots)
     selector = _specific_selector(selector, robots)
-    return activation_robot(" ".join(selector), robots).entity_id if selector else None
+    if selector:
+        return activation_robot(" ".join(selector), robots).entity_id, False
+    return None, True
 
 
 def _validate_selection(entity_id: str | None, robots: tuple[Robot, ...]) -> None:
@@ -171,6 +176,7 @@ class _RequestScope:
     preview: bool = False
     cancelling: bool = False
     explicit_global_cancel: bool = False
+    global_cancel_allowed: bool = False
 
 
 def _continue_activation(
@@ -280,7 +286,7 @@ def _cancellation_scope(
         and explicit_entity_id is None
         and conversation.robot_entity_id is None
         and conversation.accepted_queue_id is None
-        and not conversation.global_cancel_allowed
+        and not scope.global_cancel_allowed
     ):
         fail(
             "missing_cancel_scope",
@@ -365,11 +371,30 @@ class Dialogs:
         key = (self.skill_id, user["user_id"], session_id, message_id)
         return key, text, robots
 
+    def _consume_global_cancel(self, session: dict[str, Any], text: str) -> bool:
+        """Consume before normalization failures or awaits; retries never enter here."""
+        key = (self.skill_id, session["user"]["user_id"], session["session_id"])
+        context = self.contexts.get(key)
+        if not text.strip() or context is None:
+            return False
+        conversation, seen = context
+        self.contexts[key] = (
+            replace(conversation, global_cancel_allowed=False),
+            seen,
+        )
+        return (
+            conversation.global_cancel_allowed
+            and session.get("new") is not True
+            and time.monotonic() - seen < CONVERSATION_TTL
+        )
+
     def _session_command(
         self,
         session: dict[str, Any],
         request: dict[str, Any],
         robots: tuple[Robot, ...],
+        *,
+        global_cancel_allowed: bool,
     ) -> tuple[str, _RequestScope]:
         """Capture the authorized conversation and its stable identity."""
         text, original = request["command"], request.get("original_utterance")
@@ -385,16 +410,14 @@ class Dialogs:
             self.contexts.pop(session_key, None)
         continued = session_key in self.contexts
         text = _activation_command(text.strip(), original, new_session, robots)
-        explicit_global_cancel = False
-        if not new_session:
-            text, explicit_global_cancel = _cancellation_invocation(
-                text, original, robots
-            )
+        text, explicit_global_cancel = _cancellation_invocation(text, original, robots)
         if not continued:
             if len(self.contexts) >= MAX_REQUESTS:
                 fail("too_many_requests", "Слишком много запросов. Попробуйте позже.")
-            entity_id = (
-                _launch_selector(original, robots) if new_session and not text else None
+            entity_id, launch_global = (
+                _launch_scope(original, robots)
+                if new_session and not text
+                else (None, False)
             )
             self._next_conversation_id += 1
             self.contexts[session_key] = (
@@ -402,7 +425,7 @@ class Dialogs:
                     self._next_conversation_id,
                     entity_id,
                     session["message_id"],
-                    global_cancel_allowed=new_session,
+                    global_cancel_allowed=launch_global,
                 ),
                 now,
             )
@@ -413,6 +436,7 @@ class Dialogs:
             session["message_id"],
             preview=voice_preview(text)[1],
             explicit_global_cancel=explicit_global_cancel,
+            global_cancel_allowed=global_cancel_allowed,
         )
         return self._followup_command(scope, text, robots, continue_prompt=continued)
 
@@ -546,9 +570,17 @@ class Dialogs:
             "message": "",
         }
         self.last_request = observation
+        global_cancel_allowed = self._consume_global_cancel(
+            data["session"], request["command"]
+        )
         if len(self.requests) >= MAX_REQUESTS:
             fail("too_many_requests", "Слишком много запросов. Попробуйте позже.")
-        text, scope = self._session_command(data["session"], request, robots)
+        text, scope = self._session_command(
+            data["session"],
+            request,
+            robots,
+            global_cancel_allowed=global_cancel_allowed,
+        )
         observation["normalized_command"] = text
         observation["preview"] = scope.preview
         if self.on_update:
