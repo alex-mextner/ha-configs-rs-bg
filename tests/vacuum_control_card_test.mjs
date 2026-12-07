@@ -858,3 +858,57 @@ test("editing either prepared voice input replaces the stale success notice", as
     assert.equal(panel.calls.length, 1);
   }
 });
+
+
+test("pending voice installation keeps controls disabled and progress visible across HA updates", async () => {
+  const panel = settingsController();
+  for (const id of ["voice-pack", "voice-current", "empty"]) panel._els[id] = element();
+  await panel._prepareVoice();
+  let finish;
+  panel._hass.callService = (...args) => {
+    panel.calls.push(args);
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  const pending = panel._installVoice();
+  try {
+    panel._renderVoice(true);
+    assert.equal(panel._els["prepare-voice"].disabled, true);
+    assert.equal(panel._els["install-voice"].disabled, true);
+    assert.equal(panel._els["pack-url"].disabled, true);
+    assert.equal(panel._els["pack-language"].disabled, true);
+    assert.match(panel._els.message.textContent, /Отправляем запрос на установку/);
+    await panel._prepareVoice(); await panel._installVoice();
+    assert.equal(panel.calls.length, 2);
+  } finally { finish(); await pending; }
+  assert.equal(panel._els["prepare-voice"].disabled, false);
+  assert.equal(panel._els["install-voice"].disabled, true);
+  assert.equal(panel._els["pack-url"].disabled, false);
+  assert.equal(panel._els["pack-language"].disabled, false);
+  assert.match(panel._els.message.textContent, /Запрос на установку отправлен/);
+});
+
+test("pending voice preparation retains its disabled inputs and progress across HA updates", async () => {
+  const panel = settingsController();
+  for (const id of ["voice-pack", "voice-current", "empty"]) panel._els[id] = element();
+  const original = panel._hass.callWS;
+  let finish, started = 0;
+  panel._hass.callWS = (request) => {
+    started += 1;
+    return new Promise((resolve) => { finish = () => original(request).then(resolve); });
+  };
+  const pending = panel._prepareVoice();
+  try {
+    panel._renderVoice(true);
+    assert.equal(panel._els["prepare-voice"].disabled, true);
+    assert.equal(panel._els["install-voice"].disabled, true);
+    assert.equal(panel._els["pack-url"].disabled, true);
+    assert.equal(panel._els["pack-language"].disabled, true);
+    assert.match(panel._els.message.textContent, /Получаем размер и контрольную сумму/);
+    await panel._prepareVoice();
+    assert.equal(started, 1);
+  } finally { finish(); await pending; }
+  assert.equal(panel._els["prepare-voice"].disabled, false);
+  assert.equal(panel._els["install-voice"].disabled, false);
+  assert.equal(panel._els["pack-url"].disabled, false);
+  assert.match(panel._els.message.textContent, /Пакет подготовлен/);
+});

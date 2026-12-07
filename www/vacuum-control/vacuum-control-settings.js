@@ -180,8 +180,7 @@ export class VacuumControlSettings extends HTMLElement {
     this._els["voice-current"].textContent = voicePackStatus(voice);
     this._els.empty.hidden = hasControls || Boolean(voice?.supported);
     if (this._preparedVoice?.robot_entity_id !== this._robot?.entity_id) this._invalidateVoice();
-    const canPrepare = Boolean(voice?.supported) && this._hass?.user?.is_admin !== false;
-    this._els["prepare-voice"].disabled = !canPrepare || this._preparingVoice;
+    this._updateVoiceControls();
     if (this._hass?.user?.is_admin === false) {
       this._els["voice-current"].textContent = "Установка своей озвучки доступна администратору.";
     }
@@ -302,9 +301,16 @@ export class VacuumControlSettings extends HTMLElement {
 
   _setPreparingVoice(preparing) {
     this._preparingVoice = preparing;
-    this._els["prepare-voice"].disabled = preparing || this._hass?.user?.is_admin === false;
-    this._els["pack-url"].disabled = preparing;
-    this._els["pack-language"].disabled = preparing;
+    this._updateVoiceControls();
+  }
+
+  _updateVoiceControls() {
+    const busy = Boolean(this._preparingVoice || this._installingVoice);
+    const allowed = Boolean(this._robot?.voice_pack?.supported) && this._hass?.user?.is_admin !== false;
+    this._els["prepare-voice"].disabled = !allowed || busy;
+    this._els["install-voice"].disabled = !allowed || busy || !this._preparedVoice;
+    this._els["pack-url"].disabled = busy;
+    this._els["pack-language"].disabled = busy;
   }
 
   async _prepareVoice() {
@@ -357,7 +363,7 @@ export class VacuumControlSettings extends HTMLElement {
       " · " + (value.size / 1024 / 1024).toFixed(2) + " МБ";
     this._els["package-hash"].textContent = "MD5: " + value.checksum;
     this._els["prepared-package"].hidden = false;
-    this._els["install-voice"].disabled = false;
+    this._updateVoiceControls();
   }
 
   async _installVoice() {
@@ -372,8 +378,8 @@ export class VacuumControlSettings extends HTMLElement {
         throw new Error("Подготовьте пакет заново.");
       }
       this._installingVoice = true;
-      this._els["install-voice"].disabled = true;
-      this._els["prepare-voice"].disabled = true;
+      this._updateVoiceControls();
+      this._message("Отправляем запрос на установку озвучки…");
       const value = prepared.package;
       await this._hass.callService("dreame_vacuum", "vacuum_install_voice_pack", {
         entity_id: this._robot.entity_id, url: value.url, md5: value.checksum,
@@ -384,8 +390,7 @@ export class VacuumControlSettings extends HTMLElement {
     } catch (error) { this._message(error.message || "Не удалось установить озвучку.", true); }
     finally {
       this._installingVoice = false;
-      this._els["install-voice"].disabled = !this._preparedVoice;
-      this._els["prepare-voice"].disabled = this._hass?.user?.is_admin === false;
+      this._updateVoiceControls();
     }
   }
 
