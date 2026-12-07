@@ -189,11 +189,13 @@ async function verifyKeyboardZone() {
   await zone.press("ArrowRight");
   const moved = await coordinates();
   assert.ok(moved[0] > before[0]);
-  assert.equal(moved[2] - moved[0], before[2] - before[0]);
+  assert.ok(Math.abs((moved[2] - moved[0]) - (before[2] - before[0])) < 1e-9,
+    "Moving a zone must preserve its rendered width within floating-point precision");
   assert.equal(await zone.evaluate((element) => element.getRootNode().activeElement === element), true);
   await zone.press("Shift+ArrowDown");
   const resized = await coordinates();
-  assert.equal(resized[1], moved[1]);
+  assert.ok(Math.abs(resized[1] - moved[1]) < 1e-9,
+    "Resizing the bottom edge must preserve the rendered top edge within floating-point precision");
   assert.ok(resized[3] > moved[3]);
   assert.equal(await zone.evaluate((element) => element.getRootNode().activeElement === element), true);
   await zone.press("ArrowLeft");
