@@ -42,6 +42,7 @@ def load_voice_router(core, dialogs, engine) -> type:
             if not name.startswith("__")
         },
         "voice_preview": dialogs.voice_preview,
+        "voice_preview_message": dialogs.voice_preview_message,
         "rejected": engine.rejected,
     }
     with TemporaryDirectory(prefix="vacuum-voice-router-") as directory:
@@ -55,7 +56,9 @@ class DialogsQueueTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.core, engine_module = fixture["load_modules"]()
-        self.module = importlib.import_module("vacuum_voice_engine_tests.dialogs")
+        self.module = importlib.reload(
+            importlib.import_module("vacuum_voice_engine_tests.dialogs")
+        )
         self.backend = fixture["FakeBackend"](self.core)
         robot = self.backend.robots[0]
         self.backend.robots = (

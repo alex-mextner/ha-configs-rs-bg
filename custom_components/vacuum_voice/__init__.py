@@ -49,7 +49,7 @@ from .core import (
     structured_task,
     tokens,
 )
-from .dialogs import Dialogs, DialogsDeniedError, voice_preview
+from .dialogs import Dialogs, DialogsDeniedError, voice_preview, voice_preview_message
 from .engine import Engine, rejected
 from .enrollment import ENROLLMENT_TTL, Enrollment, validate_enrollment_webhook_id
 from .voice_packs import MAX_SIZE as MAX_VOICE_PACK_SIZE
@@ -286,15 +286,10 @@ class Router:
             command, dry_run=preview, robots=robots, robot_entity_id=robot_entity_id
         )
         if preview and result.get("ok"):
-            actions = {
-                "vacuum_only": "сухая уборка",
-                "vacuum_and_mop": "влажная уборка",
-            }
-            labels = "; ".join(
-                f"{task['label']}, {actions[task['cleaning_mode']]}"
-                for task in result["plan"]
-            )
-            result["message"] = f"Проверка: {labels}. Уборка не запущена."
+            try:
+                result["message"] = voice_preview_message(result["plan"])
+            except PlanError as error:
+                return rejected(error)
         return result
 
     async def _voice_control(

@@ -41,6 +41,7 @@ REPLAY_TTL = 24 * 60 * 60
 CONVERSATION_TTL = 5 * 60
 IDENTITY_LIMIT = 256
 RESPONSE_TIMEOUT = 3.5
+MAX_RESPONSE_TEXT = 1024
 # Cleaning nouns, actions and targets remain meaningful beyond grammatical fillers.
 ACTIVATION_FILLER = REQUEST_FILLER | {"а"}  # noqa: RUF001 - Russian.
 
@@ -100,6 +101,42 @@ def voice_preview(text: str) -> tuple[str, bool]:
         ):
             return " ".join((*words[:index], *words[index + 2 :])), True
     return text, False
+
+
+def voice_preview_message(plan: list[dict[str, Any]]) -> str:
+    """Keep every step and target explicit within the Dialogs response budget."""
+    actions = {"vacuum_only": "сухая уборка", "vacuum_and_mop": "влажная уборка"}
+    labels = "; ".join(
+        f"{task['label']}, {actions[task['cleaning_mode']]}" for task in plan
+    )
+    message = f"Проверка: {labels}. Уборка не запущена."
+    if len(message) <= MAX_RESPONSE_TEXT:
+        return message
+    targets: list[dict[str, Any]] = []
+    steps = []
+    for index, task in enumerate(plan, 1):
+        target = {
+            key: value
+            for key, value in task.items()
+            if key not in {"cleaning_mode", "suction_level"}
+        }
+        if target not in targets:
+            targets.append(target)
+        steps.append(
+            f"{index}. {actions[task['cleaning_mode']]}, "
+            f"цель {targets.index(target) + 1}"
+        )
+    labels = "; ".join(
+        f"Цель {index} — {target['label']}" for index, target in enumerate(targets, 1)
+    )
+    message = f"Проверка: {labels}. Шаги: {'; '.join(steps)}. Уборка не запущена."
+    if len(message) > MAX_RESPONSE_TEXT:
+        fail(
+            "preview_too_long",
+            "Полный план не помещается в один ответ. "
+            "Сократите команду и повторите проверку. Уборка не запущена.",
+        )
+    return message
 
 
 def _preview_command(text: str, *, preview: bool) -> str:
@@ -482,7 +519,7 @@ class Dialogs:
         """Return the documented Dialogs envelope; no shared mutable response."""
         return {
             "version": "1.0",
-            "response": {"text": text[:1024], "end_session": False},
+            "response": {"text": text[:MAX_RESPONSE_TEXT], "end_session": False},
         }
 
     def _newer_request_exists(self, key: tuple[str, str, str, int]) -> bool:
