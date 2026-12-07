@@ -345,6 +345,8 @@ export class VacuumControlCard extends HTMLElement {
     const levels = robot?.suction_levels ?? [];
     if (this._suction === undefined) {
       this._suction = levels.includes(robot?.suction_level) ? robot.suction_level : "";
+    } else if (this._suction && !levels.includes(this._suction)) {
+      this._suction = "";
     }
     const signature = JSON.stringify([levels, this._suction]);
     if (signature === this._powerSignature) return;
@@ -353,10 +355,6 @@ export class VacuumControlCard extends HTMLElement {
     for (const level of levels) {
       const option = node("option", SUCTION_LABELS[level] ?? level);
       option.value = level; options.push(option);
-    }
-    if (this._suction && !levels.includes(this._suction)) {
-      const option = node("option", (SUCTION_LABELS[this._suction] ?? this._suction) + " · недоступна");
-      option.value = this._suction; option.disabled = true; options.push(option);
     }
     this._els.suction.replaceChildren(...options);
     this._els.suction.value = this._suction;

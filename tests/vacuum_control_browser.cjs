@@ -165,6 +165,28 @@ async function verifyOrder(cdp) {
   await screenshot("mobile-ordered-plan.png");
 }
 
+async function verifySuctionFallback() {
+  const levels = await page.evaluate(() => {
+    const previous = [...window.fixtureRobot.suction_levels];
+    window.fixtureRobot.suction_levels = [];
+    window.fixtureCard.hass = window.fixtureHass;
+    return previous;
+  });
+  const power = page.getByRole("combobox", { name: "Мощность", exact: true });
+  assert.equal(await power.inputValue(), "");
+  assert.equal(await power.isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Сухая", exact: true }).isEnabled(), true);
+  await page.evaluate((previous) => {
+    window.fixtureRobot.suction_levels = previous;
+    window.fixtureCard.hass = window.fixtureHass;
+  }, levels);
+  assert.equal(await power.inputValue(), "");
+  assert.equal(await power.isEnabled(), true);
+  await power.selectOption("standard");
+  evidence.checks.push("Suction capability loss keeps a valid current-power fallback and recovers on restoration");
+  log(evidence.checks.at(-1));
+}
+
 async function verifySettings() {
   await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
   await page.getByRole("heading", { name: "Настройки пылесоса", exact: true }).waitFor();
@@ -243,6 +265,7 @@ async function main() {
   const cdp = await context.newCDPSession(page);
   await verifyPinch(cdp);
   await verifyOrder(cdp);
+  await verifySuctionFallback();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();
   assert.deepEqual(pageErrors, []);

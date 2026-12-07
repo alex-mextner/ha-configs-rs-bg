@@ -593,3 +593,41 @@ test("focused value edits stay intact until blur reconciles the latest HA value"
   panel._updateControl(control, false);
   assert.equal(input.value, "75");
 });
+
+function withDocument(action) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const createElement = () => ({
+    ...element(), listeners: {},
+    append(...children) { this.children.push(...children); },
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+  });
+  globalThis.document = { createElement, createElementNS: createElement };
+  try { return action(); }
+  finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+}
+
+test("lost suction capabilities fall back to current power without blocking either launch", () => {
+  withDocument(() => {
+    const card = controller();
+    card._updatePower();
+    assert.equal(card._suction, "standard");
+    card._robots[0].suction_levels = [];
+    card._updatePower();
+    card._updateButtons();
+    assert.equal(card._suction, "");
+    assert.equal(card._els.suction.value, "");
+    assert.equal(card._els.suction.disabled, true);
+    for (const mode of ["vacuum_only", "vacuum_and_mop"]) {
+      const tasks = model.launchTasks(card._robot(), mode, card._draft, card._suction);
+      assert.ok(tasks.every((task) => !Object.hasOwn(task, "suction_level")));
+    }
+    card._robots[0].suction_levels = ["quiet"];
+    card._updatePower();
+    card._updateButtons();
+    assert.equal(card._els.suction.disabled, false);
+    assert.equal(card._els.suction.value, "");
+  });
+});
