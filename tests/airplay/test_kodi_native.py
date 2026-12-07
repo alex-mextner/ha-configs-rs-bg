@@ -300,6 +300,10 @@ class KodiNativeTests(unittest.TestCase):
         self.folder = Path(self.temporary.name)
         self.last_frame = b""
         self.last_observation: dict[str, object] = {}
+        self.baseline_record: dict[str, object] = {}
+        self.audio_evidence: dict[str, object] = {}
+        self.stage = "setup"
+        self.private_values: list[str] = []
         self.processes: list[subprocess.Popen[bytes]] = []
         if os.geteuid() != 0 or os.environ.get("UXPLAY_KODI_USER") != "kodi-airplay-ci":
             message = "Requires the isolated native CI dedicated-user setup"
@@ -319,6 +323,7 @@ class KodiNativeTests(unittest.TestCase):
         self.profile.mkdir(mode=0o700)
         self.addCleanup(shutil.rmtree, self.profile)
         self.addCleanup(self.stop_processes)
+        self.addCleanup(self.persist_diagnostics)
         self.configure_profile()
         self.display = next(
             (
@@ -347,17 +352,19 @@ class KodiNativeTests(unittest.TestCase):
         self.authority.chmod(0o600)
         os.chown(self.authority, account.pw_uid, account.pw_gid)
         self.xvfb = self.spawn(
-            [
-                "/usr/bin/Xvfb",
-                self.display,
-                "-screen",
-                "0",
-                "640x360x24",
-                "-nolisten",
-                "tcp",
-                "-auth",
-                str(self.authority),
-            ],
+            self.user_command(
+                [
+                    "/usr/bin/Xvfb",
+                    self.display,
+                    "-screen",
+                    "0",
+                    "640x360x24",
+                    "-nolisten",
+                    "tcp",
+                    "-auth",
+                    str(self.authority),
+                ]
+            ),
             "xvfb.log",
         )
         socket_path = Path(f"/tmp/.X11-unix/X{self.display[1:]}")  # noqa: S108 - standard X11 socket.
@@ -371,31 +378,131 @@ class KodiNativeTests(unittest.TestCase):
         self.assertTrue(
             socket_path.exists(), "Xvfb did not create its isolated display"
         )
+        self.start_audio()
         self.kodi = self.spawn(
-            [
-                "/usr/sbin/runuser",
-                "-u",
-                account.pw_name,
-                "--",
-                "/usr/bin/env",
-                f"DISPLAY={self.display}",
-                f"XAUTHORITY={self.authority}",
-                "LIBGL_ALWAYS_SOFTWARE=1",
-                "LP_NUM_THREADS=2",
-                "/usr/bin/dbus-run-session",
-                "--",
-                os.environ["UXPLAY_KODI_BIN"],
-                "--standalone",
-                "--windowing=x11",
-                "-fs",
-            ],
+            self.user_command(
+                [
+                    "/usr/bin/dbus-run-session",
+                    "--",
+                    os.environ["UXPLAY_KODI_BIN"],
+                    "--standalone",
+                    "--windowing=x11",
+                    "--audio-backend=pulseaudio",
+                    "-fs",
+                ]
+            ),
             "kodi-process.log",
         )
         self.wait_kodi()
-        self.baseline = self.capture(3)
-        self.assertFalse(
-            color_proof(self.baseline)[0],
-            "The Kodi GUI already matches the source frame",
+        self.wait_gui()
+
+    def user_command(self, command: list[str]) -> list[str]:
+        """Keep X11 shared-memory peers and audio clients under the same real UID."""
+        return [
+            "/usr/sbin/runuser",
+            "-u",
+            self.account.pw_name,
+            "--",
+            "/usr/bin/env",
+            f"DISPLAY={self.display}",
+            f"XAUTHORITY={self.authority}",
+            f"XDG_RUNTIME_DIR={self.session_runtime}",
+            f"PULSE_SERVER=unix:{self.pulse_socket}",
+            "LIBGL_ALWAYS_SOFTWARE=1",
+            "LP_NUM_THREADS=2",
+            *command,
+        ]
+
+    def start_audio(self) -> None:
+        """Provide a real clocked null sink without exposing any host audio device."""
+        self.stage = "audio-setup"
+        # PulseAudio documents module-null-sink as clocked by system time:
+        # https://www.freedesktop.org/projects/pulseaudio/Documentation/User/Modules/
+        # Kodi 21.2 PlatformLinux.cpp selects its real PULSE backend with
+        # --audio-backend=pulseaudio; no media/demux/decoder options are changed.
+        script = self.profile / "pulse-ci.pa"
+        script.write_text(
+            f"load-module module-native-protocol-unix socket={self.pulse_socket} auth-anonymous=false\n"
+            "load-module module-null-sink sink_name=airplay_ci rate=48000 channels=2\n"
+            "set-default-sink airplay_ci\n"
+        )
+        script.chmod(0o600)
+        os.chown(script, self.account.pw_uid, self.account.pw_gid)
+        self.pulse = self.spawn(
+            self.user_command(
+                [
+                    "/usr/bin/pulseaudio",
+                    "--daemonize=no",
+                    "--exit-idle-time=-1",
+                    "--use-pid-file=no",
+                    "--log-target=stderr",
+                    "--log-level=info",
+                    "-n",
+                    "--file=" + str(script),
+                ]
+            ),
+            "pulse.log",
+        )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and self.pulse.poll() is None:
+            try:
+                response = subprocess.run(  # noqa: S603 - fixed private PulseAudio query.
+                    self.user_command(
+                        ["/usr/bin/pactl", "--format=json", "list", "sinks"]
+                    ),
+                    check=True,
+                    capture_output=True,
+                    timeout=1,
+                )
+                sinks = json.loads(response.stdout)
+                sink = next(
+                    (item for item in sinks if item.get("name") == "airplay_ci"), None
+                )
+                if sink and sink.get("driver") == "module-null-sink.c":
+                    self.audio_evidence = {
+                        key: sink.get(key)
+                        for key in ("name", "driver", "state", "sample_specification")
+                    }
+                    return
+            except (OSError, ValueError, subprocess.SubprocessError):
+                time.sleep(0.1)
+        self.fail(
+            "Dedicated clocked PulseAudio null sink did not start\n"
+            + self.diagnostics()
+        )
+
+    def wait_gui(self) -> None:
+        """Prove Kodi's GUI framebuffer works before admitting the sparse media case."""
+        self.stage = "gui-setup"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and self.kodi.poll() is None:
+            self.baseline = self.capture(min(3, deadline - time.monotonic()))
+            self.last_frame = self.baseline
+            nonblack = sum(
+                max(self.baseline[offset : offset + 3]) > 24
+                for offset in range(0, len(self.baseline), 3)
+            )
+            gui = self.rpc.call("GUI.GetProperties", {"properties": ["currentwindow"]})
+            pattern, patches = color_proof(self.baseline)
+            self.baseline_record = {
+                "window": gui.get("currentwindow"),
+                "nonblack_pixels": nonblack,
+                "frame_sha256": hashlib.sha256(self.baseline).hexdigest(),
+                "pattern_present": pattern,
+                "patch_rgb": patches,
+            }
+            if (
+                gui.get("currentwindow", {}).get("id") == 10000
+                and nonblack > SCREEN[0] * SCREEN[1] // 100
+            ):
+                self.assertFalse(
+                    pattern, "The Kodi GUI already matches the source frame"
+                )
+                return
+            time.sleep(0.1)
+        self.fail(
+            "Kodi GUI framebuffer is not initialized before media\n"
+            + self.diagnostics()
         )
 
     def configure_profile(self) -> None:
@@ -406,6 +513,11 @@ class KodiNativeTests(unittest.TestCase):
         port = free_port()
         password = secrets.token_hex(24)
         self.rpc = KodiRPC(port, password)
+        self.private_values.extend([password, self.rpc.authorization])
+        self.session_runtime = self.profile / "runtime"
+        self.session_runtime.mkdir(mode=0o700)
+        os.chown(self.session_runtime, account.pw_uid, account.pw_gid)
+        self.pulse_socket = self.session_runtime / "pulse-native"
         # Primary Kodi 21.2 profile settings; demux/probe/decoder defaults stay intact.
         # https://github.com/xbmc/xbmc/blob/21.2-Omega/system/settings/settings.xml
         settings = ET.Element("settings", {"version": "2"})
@@ -495,34 +607,34 @@ class KodiNativeTests(unittest.TestCase):
         # FFmpeg's primary x11grab interface reads the Xvfb framebuffer:
         # https://ffmpeg.org/ffmpeg-devices.html#x11grab
         # It never subscribes to the relay's TS or decodes that media in a second player.
-        environment = dict(os.environ, XAUTHORITY=str(self.authority))
         result = subprocess.run(  # noqa: S603 - fixed display capture, no shell.
-            [
-                "/usr/bin/ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-threads",
-                "1",
-                "-f",
-                "x11grab",
-                "-draw_mouse",
-                "0",
-                "-framerate",
-                "5",
-                "-video_size",
-                "640x360",
-                "-i",
-                self.display,
-                "-frames:v",
-                "1",
-                "-pix_fmt",
-                "rgb24",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ],
-            env=environment,
+            self.user_command(
+                [
+                    "/usr/bin/ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-f",
+                    "x11grab",
+                    "-draw_mouse",
+                    "0",
+                    "-framerate",
+                    "5",
+                    "-video_size",
+                    "640x360",
+                    "-i",
+                    self.display,
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ]
+            ),
             check=True,
             capture_output=True,
             timeout=timeout,
@@ -578,6 +690,64 @@ class KodiNativeTests(unittest.TestCase):
             "relay.log",
         )
 
+    def log_paths(self) -> dict[str, Path]:
+        """Name the complete owned logs without collecting unrelated CI processes."""
+        result = {
+            name: self.folder / name
+            for name in ("relay.log", "xvfb.log", "kodi-process.log", "pulse.log")
+        }
+        profile = getattr(self, "profile", None)
+        if profile is not None:
+            result["kodi.log"] = profile / "temp/kodi.log"
+        return result
+
+    def redact_log(self, text: str) -> str:
+        """Remove the fixture's ephemeral credentials and exact media capability."""
+        for secret in self.private_values:
+            text = text.replace(secret, "[ci-credential]")
+        host = getattr(self, "host", None)
+        if host is not None and host.url:
+            text = text.replace(host.url, "[synthetic-relay-url]")
+        return text
+
+    def persist_diagnostics(self) -> None:
+        """Preserve bounded full logs before owned cleanup, including setup failures."""
+        logs = {}
+        limit = 2 * 1024 * 1024
+        for name, path in self.log_paths().items():
+            if not path.is_file():
+                continue
+            with path.open("rb") as source:
+                data = source.read(limit)
+            size = path.stat().st_size
+            text = self.redact_log(data.decode(errors="replace"))
+            logs[name] = {
+                "source_bytes": size,
+                "captured_bytes": len(data),
+                "truncated": size > len(data),
+                "text": text,
+            }
+        host = getattr(self, "host", None)
+        record = {
+            "schema": 1,
+            "stage": self.stage,
+            "per_log_limit_bytes": limit,
+            "logs": logs,
+            "baseline": self.baseline_record,
+            "audio_sink": self.audio_evidence,
+            "last_observation": self.last_observation,
+            "host_failure": host.failure if host else "",
+            "host_actions": host.actions if host else [],
+        }
+        if self.last_frame:
+            record["last_frame"] = {
+                "sha256": hashlib.sha256(self.last_frame).hexdigest(),
+                "pattern": color_proof(self.last_frame),
+            }
+        output = Path(os.environ["UXPLAY_OUTPUT"]) / "kodi-native-diagnostics.json"
+        output.write_text(json.dumps(record, indent=2) + "\n")
+        output.chmod(0o600)
+
     def diagnostics(self) -> str:
         """Bound failure evidence to this synthetic profile, its processes and pixels."""
         parts = [
@@ -597,19 +767,12 @@ class KodiNativeTests(unittest.TestCase):
                     }
                 )
             )
-        for path in (
-            self.folder / "relay.log",
-            self.folder / "xvfb.log",
-            self.folder / "kodi-process.log",
-            self.profile / "temp/kodi.log",
-        ):
+        for name, path in self.log_paths().items():
             if path.is_file():
                 with path.open("rb") as source:
                     source.seek(max(0, path.stat().st_size - 7000))
                     tail = source.read(7000).decode(errors="replace")
-                if getattr(self, "host", None) and self.host.url:
-                    tail = tail.replace(self.host.url, "[synthetic-relay-url]")
-                parts.append(f"{path.name}:\n" + tail)
+                parts.append(f"{name}:\n" + self.redact_log(tail))
         return "\n".join(parts)
 
     def test_single_idr_is_rendered_within_live_proof_deadline(self) -> None:
@@ -618,6 +781,7 @@ class KodiNativeTests(unittest.TestCase):
         # source contains one IDR and no later delta frame, audio packet or EOF that
         # could make a buffered PES/decoder appear live only after source completion.
         fixture = single_idr(self.folder)
+        self.stage = "live-media"
         self.start_relay(fixture)
         self.assertTrue(
             self.host.opened.wait(10), "No real Kodi Player.Open\n" + self.diagnostics()
@@ -673,11 +837,14 @@ class KodiNativeTests(unittest.TestCase):
             "elapsed_seconds": round(elapsed, 3),
             "kodi_version": self.version,
             "observation": self.last_observation,
+            "baseline": self.baseline_record,
+            "audio_sink": self.audio_evidence,
             "baseline_pattern_present": False,
             "rendered_pattern_present": True,
             "rendered_patch_rgb": patches,
             "frame_sha256": hashlib.sha256(self.last_frame).hexdigest(),
         }
+        self.stage = "proved"
         proof_path = Path(os.environ["UXPLAY_OUTPUT"]) / "kodi-render-proof.json"
         proof_path.write_text(json.dumps(record, indent=2) + "\n")
         proof_path.chmod(0o600)
