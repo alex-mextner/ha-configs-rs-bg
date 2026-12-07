@@ -32,6 +32,8 @@ const size_t KODI_MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const size_t KODI_MAX_TS_PAYLOAD = 320 * 188;
 const size_t KODI_MAX_PARAMETER_SET = 65536;
 const unsigned int KODI_MAX_PIPELINE_RECOVERIES = 2;
+const unsigned int KODI_IPC_WRITE_TIMEOUT_MS = 2000;
+const int KODI_IPC_POLL_MS = 100;
 // Host activation allows 120s; retain the clip through Kodi's first GET.
 const unsigned int KODI_SUBSCRIBER_TIMEOUT_SECONDS = 150;
 std::mutex state_lock;
@@ -44,6 +46,7 @@ struct Output {
     std::atomic<bool> keyframe {false};
     std::atomic<bool> paused {false};
     std::atomic<bool> failed {false};
+    std::atomic<bool> ipc_backpressure_reported {false}, input_failure_reported {false};
     // Socket writes are serialized; the active URI worker observes lifecycle.
     std::atomic<bool> started {false}, ended {false}, end_sent {false};
     std::atomic<bool> cancelled {false}, eos {false}, ready {false};
@@ -118,34 +121,92 @@ bool allow_pipeline_recovery() {
     return false;
 }
 
-bool send_packet(const void *data, size_t length) {
-    if (transport_fd < 0) return false;
-    if (send(transport_fd, data, length, MSG_NOSIGNAL | MSG_DONTWAIT)
-            == static_cast<ssize_t>(length)) return true;
-    // Slow or disconnected consumers cannot block callbacks or grow a queue.
+using IpcDeadline = std::chrono::steady_clock::time_point;
+
+long long ipc_elapsed_ms(const IpcDeadline &started) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+}
+
+struct IpcWrite {
+    Output *out;
+    const char *tag;
+    size_t length;
+    IpcDeadline deadline, started;
+    int error = 0;
+    bool reported = false;
+
+    IpcWrite(Output *owner, const char *kind, size_t size, const IpcDeadline &expires)
+        : out(owner), tag(kind), length(size), deadline(expires),
+          started(std::chrono::steady_clock::now()) {}
+};
+
+bool ipc_failure(const IpcWrite &write, const char *reason, int error) {
+    if (write.out && write.out->cancelled) return false;
+    g_printerr("stage=kodi_ipc_failure reason=%s packet=%s errno=%d bytes=%zu elapsed_ms=%lld\n",
+               reason, write.tag, error, write.length, ipc_elapsed_ms(write.started));
     close_transport();
     return false;
 }
 
+int ipc_wait_writable(const IpcDeadline &deadline) {
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) return ETIMEDOUT;
+    pollfd writable {transport_fd, POLLOUT, 0};
+    const int ready = poll(&writable, 1,
+        static_cast<int>(std::min<int64_t>(remaining, KODI_IPC_POLL_MS)));
+    if (ready < 0) return errno == EINTR ? 0 : errno;
+    if (writable.revents & POLLNVAL) return EBADF;
+    if (writable.revents & (POLLERR | POLLHUP)) return EPIPE;
+    return 0;
+}
 
-bool send_bootstrap_packet(Output *out, const void *data, size_t length,
-                          std::chrono::steady_clock::time_point deadline) {
-    while (!out->cancelled && transport_fd >= 0) {
-        if (send(transport_fd, data, length, MSG_NOSIGNAL | MSG_DONTWAIT)
-                == static_cast<ssize_t>(length)) return true;
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now()).count();
-        if (remaining <= 0) break;
-        // Only startup's retained prefix may wait. The finite poll also bounds
-        // cancellation latency without consuming the URI worker's wake event.
-        pollfd writable {transport_fd, POLLOUT, 0};
-        const int ready = poll(&writable, 1, static_cast<int>(std::min<int64_t>(remaining, 100)));
-        if (ready < 0 && errno != EINTR) break;
-        if (writable.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+void ipc_report_backpressure(IpcWrite &write) {
+    if (write.out && write.out->ipc_backpressure_reported.exchange(true)) return;
+    write.reported = true;
+    g_printerr("stage=kodi_ipc_backpressure packet=%s errno=%d bytes=%zu\n",
+               write.tag, write.error, write.length);
+}
+
+bool ipc_retry(IpcWrite &write) {
+    if (write.error == EINTR) return true;
+    if (write.error != EAGAIN && write.error != EWOULDBLOCK)
+        return ipc_failure(write, "send_error", write.error);
+    ipc_report_backpressure(write);
+    const int waited = ipc_wait_writable(write.deadline);
+    if (!waited) return true;
+    return ipc_failure(write, waited == ETIMEDOUT ? "deadline" : "poll_error",
+                       waited == ETIMEDOUT ? write.error : waited);
+}
+
+bool ipc_complete(const IpcWrite &write) {
+    if (write.reported)
+        g_printerr("stage=kodi_ipc_recovered packet=%s waited_ms=%lld\n",
+                   write.tag, ipc_elapsed_ms(write.started));
+    return true;
+}
+
+bool send_packet_until(Output *out, const char *tag, const void *data, size_t length,
+                       const IpcDeadline &deadline) {
+    IpcWrite write(out, tag, length, deadline);
+    while (transport_fd >= 0) {
+        if (out && out->cancelled) return false;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return ipc_failure(write, "deadline", write.error);
+        const ssize_t written = send(transport_fd, data, length, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (written == static_cast<ssize_t>(length)) return ipc_complete(write);
+        if (written >= 0) return ipc_failure(write, "short_write", EIO);
+        write.error = errno;
+        if (!ipc_retry(write)) return false;
     }
-    if (!out->cancelled) close_transport();
     return false;
+}
+
+bool send_packet(const void *data, size_t length, const char *tag, Output *out = nullptr) {
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(KODI_IPC_WRITE_TIMEOUT_MS);
+    return send_packet_until(out, tag, data, length, deadline);
 }
 
 bool send_event(Output *out, const char *event) {
@@ -164,7 +225,8 @@ bool send_event(Output *out, const char *event) {
             event, static_cast<unsigned long long>(out->session));
     }
     return length > 0 && static_cast<size_t>(length) < sizeof(message)
-        && send_packet(message, static_cast<size_t>(length));
+        && send_packet(message, static_cast<size_t>(length), event,
+                       strcmp(event, "end") == 0 ? nullptr : out);
 }
 
 void end_output(Output *out, bool force = false) {
@@ -262,8 +324,11 @@ bool uri_joinable(Output *out, const unsigned char *data, size_t size) {
     return rap && out->keyframe;
 }
 
-bool send_ts(Output *out, const unsigned char *data, size_t size, bool bootstrap = false) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+bool send_ts(Output *out, const unsigned char *data, size_t size) {
+    // Preserve every packet through a scheduling pause, with one deadline
+    // for the entire sample rather than a fresh timer for each fragment.
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(KODI_IPC_WRITE_TIMEOUT_MS);
     std::vector<unsigned char> packet(9 + std::min(size, KODI_MAX_TS_PAYLOAD));
     packet[0] = 'T';
     for (size_t i = 0; i < 8; ++i)
@@ -271,9 +336,7 @@ bool send_ts(Output *out, const unsigned char *data, size_t size, bool bootstrap
     for (size_t offset = 0; offset < size; offset += KODI_MAX_TS_PAYLOAD) {
         const size_t count = std::min(size - offset, KODI_MAX_TS_PAYLOAD);
         memcpy(packet.data() + 9, data + offset, count);
-        const bool sent = bootstrap ?
-            send_bootstrap_packet(out, packet.data(), count + 9, deadline) :
-            send_packet(packet.data(), count + 9);
+        const bool sent = send_packet_until(out, "ts", packet.data(), count + 9, deadline);
         if (!sent) return false;
     }
     return true;
@@ -311,7 +374,7 @@ bool output_ts(Output *out, const unsigned char *data, size_t size, bool preroll
     if (out->hls && initial && !bootstrap_ts(out, &data, &size, &prefix)) return false;
     if (!size || !out->keyframe) return true;
     if (!begin_output(out)) return false;
-    if (!send_ts(out, data, size, initial && out->hls)) return false;
+    if (!send_ts(out, data, size)) return false;
     // Admit first TS before applying controls to that session.
     return !initial || !out->hls || !out->paused || send_event(out, "pause");
 }
@@ -332,6 +395,7 @@ GstFlowReturn new_sample(GstAppSink *sink, gpointer opaque) {
         gst_buffer_unmap(buffer, &map);
     }
     gst_sample_unref(sample);
+    if (!okay && out->cancelled) return GST_FLOW_FLUSHING;
     if (!okay) out->failed = true;
     return okay ? GST_FLOW_OK : GST_FLOW_ERROR;
 }
@@ -371,7 +435,9 @@ GstPadProbeReturn parsed_video(GstPad *pad, GstPadProbeInfo *info, gpointer opaq
     bool idr = false;
     if (width > 0 && height > 0 && gst_buffer_map(buffer, &map, GST_MAP_READ)) {
         idr = has_idr(map.data, map.size);
-        if (idr) out->keyframe = true;
+        if (idr && !out->keyframe.exchange(true))
+            g_printerr("stage=kodi_video_ready width=%d height=%d bytes=%zu\n",
+                       width, height, map.size);
         gst_buffer_unmap(buffer, &map);
     }
     if (!idr) {
@@ -398,6 +464,27 @@ void fail_output(Output *out, const char *stage) {
     g_printerr("stage=kodi_media_failure reason=%s\n", stage);
 }
 
+const char *source_role(GstObject *source) {
+    const char *name = source ? GST_OBJECT_NAME(source) : nullptr;
+    if (name && strcmp(name, "video_src") == 0) return "video";
+    if (name && strcmp(name, "audio_src") == 0) return "audio";
+    return "other";
+}
+
+const char *safe_flow_name(int value) {
+    switch (value) {
+        case GST_FLOW_OK:
+        case GST_FLOW_NOT_LINKED:
+        case GST_FLOW_FLUSHING:
+        case GST_FLOW_EOS:
+        case GST_FLOW_NOT_NEGOTIATED:
+        case GST_FLOW_ERROR:
+        case GST_FLOW_NOT_SUPPORTED:
+            return gst_flow_get_name(static_cast<GstFlowReturn>(value));
+        default: return "unknown";
+    }
+}
+
 void log_pipeline_error(GstMessage *message) {
     GError *error = nullptr;
     gst_message_parse_error(message, &error, nullptr);
@@ -406,10 +493,16 @@ void log_pipeline_error(GstMessage *message) {
         GstElementFactory *factory = gst_element_get_factory(GST_ELEMENT(GST_MESSAGE_SRC(message)));
         if (factory) factory_name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory));
     }
-    // Error text/debug can contain signed media URLs or credentials.
-    g_printerr("stage=kodi_media_error domain=%s code=%d factory=%s\n",
+    const GstStructure *details = nullptr;
+    gst_message_parse_error_details(message, &details);
+    int flow = 0;
+    const bool has_flow = details && gst_structure_get_int(details, "flow-return", &flow);
+    // Typed flow details and our static source roles are safe to expose.
+    // Error text/debug and arbitrary element names can contain signed URLs.
+    g_printerr("stage=kodi_media_error domain=%s code=%d factory=%s source_role=%s flow=%s flow_code=%d\n",
         error ? g_quark_to_string(error->domain) : "unknown",
-        error ? error->code : 0, factory_name);
+        error ? error->code : 0, factory_name, source_role(GST_MESSAGE_SRC(message)),
+        has_flow ? safe_flow_name(flow) : "unknown", flow);
     if (error) g_error_free(error);
 }
 
@@ -437,11 +530,18 @@ GstBusSyncReply bus_message(GstBus *, GstMessage *message, gpointer opaque) {
     return GST_BUS_DROP;
 }
 
+void request_output_stop(Output *out, bool cancel) {
+    // Explicit cancellation interrupts a blocked writer before NULL waits for
+    // streaming threads. A normal mirror EOF still drains its pending sample.
+    if (!cancel && !out->hls) return;
+    out->cancelled = true;
+    wake_output(out);
+}
+
 void stop_media(bool cancel = false) {
     if (!media.pipeline) return;
+    request_output_stop(media.output.get(), cancel);
     if (media.output->hls) {
-        media.output->cancelled = true;
-        wake_output(media.output.get());
         {
             std::lock_guard<std::mutex> guard(media.output->control_lock);
             gst_element_set_state(media.pipeline, GST_STATE_NULL);
@@ -577,6 +677,7 @@ GstFlowReturn new_preroll(GstAppSink *sink, gpointer opaque) {
     // Appsink repeats this preroll as its first PLAYING sample.
     if (okay) out->skip_preroll = true;
     gst_sample_unref(sample);
+    if (!okay && out->cancelled) return GST_FLOW_FLUSHING;
     if (!okay) fail_output(out, "preroll_transport");
     return okay ? GST_FLOW_OK : GST_FLOW_ERROR;
 }
@@ -902,6 +1003,8 @@ bool push(GstElement *source, const unsigned char *data, size_t length,
     guint64 queued = 0;
     g_object_get(source, "current-level-bytes", &queued, nullptr);
     if (queued + length > KODI_MAX_INPUT_BYTES) {
+        g_printerr("stage=kodi_input_failure reason=queue_limit source_role=%s queued_bytes=%llu bytes=%zu\n",
+                   source_role(GST_OBJECT(source)), static_cast<unsigned long long>(queued), length);
         media.output->failed = true;
         end_output(media.output.get());
         return false;
@@ -912,7 +1015,12 @@ bool push(GstElement *source, const unsigned char *data, size_t length,
     GST_BUFFER_PTS(buffer) = timestamp - media.origin;
     GST_BUFFER_DTS(buffer) = timestamp - media.origin;
     if (duration) GST_BUFFER_DURATION(buffer) = duration;
-    return gst_app_src_push_buffer(GST_APP_SRC(source), buffer) == GST_FLOW_OK;
+    const GstFlowReturn result = gst_app_src_push_buffer(GST_APP_SRC(source), buffer);
+    if (result != GST_FLOW_OK && !media.output->cancelled &&
+            !media.output->input_failure_reported.exchange(true))
+        g_printerr("stage=kodi_input_failure reason=flow source_role=%s flow=%s flow_code=%d\n",
+                   source_role(GST_OBJECT(source)), safe_flow_name(result), static_cast<int>(result));
+    return result == GST_FLOW_OK;
 }
 
 void save_parameter_set(std::vector<unsigned char> &target,
@@ -982,7 +1090,7 @@ int kodi_renderer_init(const char *socket_path) {
     transport_fd = fd;
     pipeline_failures = 0;
     const char hello[] = "J{\"event\":\"idle\",\"protocol\":1}";
-    return send_packet(hello, sizeof(hello) - 1) ? 0 : -1;
+    return send_packet(hello, sizeof(hello) - 1, "idle") ? 0 : -1;
 }
 
 void kodi_renderer_audio_format(unsigned char compression, unsigned short samples) {
@@ -1048,7 +1156,11 @@ void kodi_renderer_audio(const unsigned char *data, int length, uint64_t timesta
     if (!media.audio || paused || waiting_keyframe || compression != audio_ct) return;
     if (timestamp < media.origin || timestamp < media.last_audio) return;
     if (media.first_audio) {
-        set_audio_caps(length > 1 && data[0] == 0xff && (data[1] & 0xf6) == 0xf0);
+        const bool adts = length > 1 && data[0] == 0xff && (data[1] & 0xf6) == 0xf0;
+        set_audio_caps(adts);
+        g_printerr("stage=kodi_audio_input codec_ct=%u samples=%u framing=%s\n",
+                   static_cast<unsigned>(audio_ct), static_cast<unsigned>(audio_samples),
+                   adts ? "adts" : "raw");
         media.first_audio = false;
     }
     media.last_audio = timestamp;
@@ -1230,7 +1342,7 @@ int kodi_renderer_fixture_bootstrap() {
     out.session = 42;
     std::vector<unsigned char> prefix(188 * 3072, 0x55);
     for (size_t i = 0; i < prefix.size(); i += 188) prefix[i] = 0x47;
-    if (!send_ts(&out, prefix.data(), prefix.size(), true)) return 11;
+    if (!send_ts(&out, prefix.data(), prefix.size())) return 11;
     return 0;
 }
 
