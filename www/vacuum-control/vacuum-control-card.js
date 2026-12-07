@@ -711,7 +711,7 @@ export class VacuumControlCard extends HTMLElement {
     this._els.clear.disabled = this._busy || !this._draft.length;
     this._els.suction.disabled = this._busy || !(robot?.suction_levels?.length);
     this._els["add-zone"].disabled = this._busy || !this._calibration || this._draft.length >= MAX_TASKS;
-    this._els.cancel.disabled = this._busy || !this._hasService("cancel");
+    this._els.cancel.disabled = this._busy || !this._hasService("cancel") || !this._displayedQueueId;
     for (const control of this._els.draft.querySelectorAll("button")) control.disabled = this._busy;
     for (const path of this._els["room-layer"].children) path.setAttribute("aria-disabled", String(this._busy));
   }
@@ -777,10 +777,13 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   async _cancel() {
-    if (this._busy || !this._selected) return;
+    if (this._busy || !this._selected || !this._displayedQueueId) return;
+    const acceptedQueueId = this._displayedQueueId;
     this._busy = true; this._updateButtons();
     try {
-      const response = await this._call("cancel", { robot_entity_id: this._selected });
+      const response = await this._call("cancel", {
+        robot_entity_id: this._selected, accepted_queue_id: acceptedQueueId,
+      });
       this._message(response.message || "Оставшиеся шаги отменены.", !response.ok);
     } catch (error) { this._message(error.message, true); }
     finally { this._busy = false; this._updateButtons(); }
@@ -807,6 +810,8 @@ export class VacuumControlCard extends HTMLElement {
     const tasks = queue.filter((item) => item.robot_entity_id === this._selected);
     const ownsResult = Boolean(this._selected) && owner === this._selected && status !== "idle";
     const canCancel = tasks.length > 0 && !TERMINAL_QUEUE_STATES.has(status);
+    this._displayedQueueId = canCancel && /^[a-f0-9]{32}$/.test(attrs.accepted_queue_id ?? "")
+      ? attrs.accepted_queue_id : undefined;
     this._els["active-section"].hidden = !tasks.length && !ownsResult;
     this._els.cancel.hidden = !canCancel;
     this._els.cancel.textContent = "Отменить всю очередь";

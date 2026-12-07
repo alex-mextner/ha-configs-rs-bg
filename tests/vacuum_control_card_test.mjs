@@ -733,6 +733,7 @@ test("cancellation stays bound to its configured vacuum when another robot repla
     const ownTask = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only" };
     card._sensor = { attributes: {
       queue: [ownTask], queue_robot_entity_id: robot.entity_id, queue_status: "running",
+      accepted_queue_id: "a".repeat(32),
     } };
     withDocument(() => card._updateActiveQueue());
     assert.equal(card._els.cancel.hidden, false);
@@ -740,7 +741,7 @@ test("cancellation stays bound to its configured vacuum when another robot repla
     const replacementOwner = "vacuum.replacement";
     if (refreshedSensor) card._sensor.attributes = {
       queue: [{ ...ownTask, robot_entity_id: replacementOwner }],
-      queue_robot_entity_id: replacementOwner, queue_status: "running",
+      queue_robot_entity_id: replacementOwner, queue_status: "running", accepted_queue_id: "b".repeat(32),
     };
     const requests = [];
     card._hass.callWS = async (request) => {
@@ -750,7 +751,7 @@ test("cancellation stays bound to its configured vacuum when another robot repla
     await card._cancel();
     assert.equal(requests.length, 1);
     assert.equal(requests[0].service, "cancel");
-    assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id });
+    assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id, accepted_queue_id: "a".repeat(32) });
     assert.equal(card._selected, robot.entity_id);
     assert.equal(card._busy, false);
   }
@@ -942,7 +943,7 @@ test("a waiting card discloses whole-queue cancellation while preserving its fix
   const task = { target_type: "all", cleaning_mode: "vacuum_only" };
   card._sensor = { attributes: {
     queue: ["vacuum.first", robot.entity_id, "vacuum.third"].map((robot_entity_id) => ({ ...task, robot_entity_id })),
-    queue_robot_entity_id: "vacuum.first", queue_status: "running",
+    queue_robot_entity_id: "vacuum.first", queue_status: "running", accepted_queue_id: "a".repeat(32),
   } };
   withDocument(() => card._updateActiveQueue());
   assert.equal(card._els.active.children.length, 1);
@@ -956,7 +957,7 @@ test("a waiting card discloses whole-queue cancellation while preserving its fix
   };
   await card._cancel();
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id });
+  assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id, accepted_queue_id: "a".repeat(32) });
 });
 
 test("closed compact cards expose halted and unconfirmed status only for their queue owner", () => {
@@ -1120,3 +1121,47 @@ for (const change of ["remove", "rename"]) {
     });
   });
 }
+
+test("cancellation binds the displayed queue identity even when the same robot gets a replacement plan", async () => {
+  const card = controller();
+  for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+  const task = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only" };
+  card._sensor = { attributes: {
+    queue: [task], queue_robot_entity_id: robot.entity_id, queue_status: "running",
+    accepted_queue_id: "a".repeat(32),
+  } };
+  withDocument(() => card._updateActiveQueue());
+  card._sensor.attributes = { ...card._sensor.attributes, accepted_queue_id: "b".repeat(32) };
+  const calls = [];
+  card._hass.callWS = async (request) => {
+    calls.push(structuredClone(request));
+    return { response: { ok: false, message: "Очередь изменилась" } };
+  };
+  await card._cancel();
+  assert.deepEqual(calls[0].service_data, {
+    robot_entity_id: robot.entity_id, accepted_queue_id: "a".repeat(32),
+  });
+  withDocument(() => card._updateActiveQueue());
+  await card._cancel();
+  assert.deepEqual(calls[1].service_data, {
+    robot_entity_id: robot.entity_id, accepted_queue_id: "b".repeat(32),
+  });
+});
+
+test("a card without a valid displayed queue identity cannot cancel a plan", async () => {
+  for (const accepted_queue_id of [undefined, null, "", "invalid"]) {
+    const card = controller();
+    for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+    card._sensor = { attributes: {
+      queue: [{ robot_entity_id: robot.entity_id, target_type: "all" }],
+      queue_status: "running", accepted_queue_id,
+    } };
+    withDocument(() => card._updateActiveQueue());
+    card._updateButtons();
+    assert.equal(card._els.cancel.disabled, true);
+    const calls = [];
+    card._call = async (...args) => { calls.push(args); return { ok: true }; };
+    await card._cancel();
+    assert.deepEqual(calls, []);
+  }
+});

@@ -352,6 +352,7 @@ async function verifyQueueCancellationScope() {
     window.queueCancellationCalls = [];
     sensor.attributes = {
       ...sensor.attributes, queue_status: "running", queue_robot_entity_id: "vacuum.first",
+      accepted_queue_id: "a".repeat(32),
       queue: ["vacuum.first", "vacuum.fixture", "vacuum.third"].map((robot_entity_id) => ({
         robot_entity_id, target_type: "all", cleaning_mode: "vacuum_only",
       })),
@@ -370,7 +371,9 @@ async function verifyQueueCancellationScope() {
   await page.waitForFunction(() => window.queueCancellationCalls.length === 1 && !window.fixtureCard._busy);
   const calls = await page.evaluate(() => window.queueCancellationCalls);
   assert.equal(calls[0].service, "cancel");
-  assert.deepEqual(calls[0].service_data, { robot_entity_id: "vacuum.fixture" });
+  assert.deepEqual(calls[0].service_data, {
+    robot_entity_id: "vacuum.fixture", accepted_queue_id: "a".repeat(32),
+  });
   await page.evaluate(() => {
     window.fixtureHass.states["sensor.vacuum_voice"].attributes = window.queueCancellationBaseline;
     window.fixtureHass.callWS = window.queueCancellationService;
