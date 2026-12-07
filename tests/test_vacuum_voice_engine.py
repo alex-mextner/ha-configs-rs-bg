@@ -162,8 +162,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                 snapshot = self.engine.snapshot()
                 self.assertEqual(snapshot["queue"], [])
                 self.assertEqual(snapshot["queue_robot_entity_id"], "vacuum.test")
-                expected = "halted" if terminal == "cancelled" else terminal
-                self.assertEqual(snapshot["queue_status"], expected)
+                self.assertEqual(snapshot["queue_status"], terminal)
                 self.backend.robots += (
                     replace(self.backend.robots[0], entity_id="vacuum.other"),
                 )

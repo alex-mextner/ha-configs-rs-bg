@@ -13,6 +13,7 @@ MAX_STEPS = 10
 MAX_TARGETS = 20
 MAX_COORDINATE = 100_000
 RECTANGLE_SIZE = 4
+MAX_ZONE_NAME = 80
 MODES = ("vacuum_only", "vacuum_and_mop")
 STATUS_COMMANDS = {"статус", "статус уборки", "что с уборкой"}
 CANCEL_COMMANDS = {"отмени очередь", "отменить очередь"}
@@ -105,10 +106,16 @@ class CleanTask:
     map_id: str | None = None
     label: str = ""
     suction_level: str | None = None
+    zone_id: str | None = None
+    zone_name: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return the service-response and dashboard representation."""
-        return asdict(self)
+        value = asdict(self)
+        if self.zone_id is None:
+            value.pop("zone_id")
+            value.pop("zone_name")
+        return value
 
 
 def tokens(text: str) -> list[str]:
@@ -246,6 +253,25 @@ def _check_suction(robot: Robot, suction_level: Any) -> None:
         fail("suction_unavailable", "Выбранная мощность сейчас недоступна.")
 
 
+def _zone_display_name(
+    target_type: str, zone_id: str | None, zone_name: str | None
+) -> str | None:
+    """Validate the optional display pair without changing target geometry."""
+    if zone_id is None and zone_name is None:
+        return None
+    if (
+        target_type != "zone"
+        or not isinstance(zone_id, str)
+        or re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", zone_id) is None
+        or not isinstance(zone_name, str)
+        or not 1 <= len(zone_name) <= MAX_ZONE_NAME
+        or zone_name != zone_name.strip()
+        or not zone_name.isprintable()
+    ):
+        fail("invalid_zone_label", "Укажите корректные имя и идентификатор зоны.")
+    return zone_name
+
+
 def structured_task(  # noqa: PLR0913 - explicit service contract
     robots: tuple[Robot, ...],
     robot_entity_id: str,
@@ -255,6 +281,8 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
     segments: Any = None,
     zone: Any = None,
     suction_level: str | None = None,
+    zone_id: str | None = None,
+    zone_name: str | None = None,
 ) -> CleanTask:
     """Validate UI/service selections using exactly the voice planner's catalog."""
     robot = next((r for r in robots if r.entity_id == robot_entity_id), None)
@@ -275,6 +303,8 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
         selected, label = _segments(robot, segments)
     if target_type == "zone":
         area, label = rectangles(zone), "выбранная зона"
+    if display_name := _zone_display_name(target_type, zone_id, zone_name):
+        label = display_name
     return CleanTask(
         robot.entity_id,
         cleaning_mode,
@@ -284,6 +314,8 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
         robot.map_id,
         f"{robot.name}: {label}",
         suction_level,
+        zone_id,
+        zone_name,
     )
 
 
@@ -650,13 +682,17 @@ def has_spatial_target(text: str, robots: tuple[Robot, ...]) -> bool:
     )
 
 
-def first_step_robot(text: str, robots: tuple[Robot, ...]) -> Robot:
+def first_step_robot(
+    text: str, robots: tuple[Robot, ...], *, robot_entity_id: str | None = None
+) -> Robot:
     """Resolve the first clause's robot without dispatching or inventing a default."""
     words = tokens(text)
     if words[:1] == ["сначала"]:
         words = words[1:]
     first = SEQUENCE_RE.split(" ".join(words), maxsplit=1)[0]
-    return _select_robot(_prepare_clause(first, robots), robots, None)
+    return _select_robot(
+        _prepare_clause(first, robots), robots, None, robot_entity_id=robot_entity_id
+    )
 
 
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
@@ -699,10 +735,27 @@ def _check_unknown(clause: Clause) -> None:
         )
 
 
-def _select_robot(
-    clause: Clause, robots: tuple[Robot, ...], previous: CleanTask | None
-) -> Robot:
+def _context_candidates(
+    clause: Clause, robots: tuple[Robot, ...], robot_entity_id: str | None
+) -> set[str]:
+    """Apply stable first-clause context only when no explicit selector overrides it."""
     candidates = {robot.entity_id for robot in robots}
+    explicit = any(kind in {"robot", "floor"} for kind, _start, _end in clause.mentions)
+    if robot_entity_id is None or explicit:
+        return candidates
+    if not isinstance(robot_entity_id, str) or robot_entity_id not in candidates:
+        fail("unknown_robot", "Выбранный пылесос больше не найден.")
+    return {robot_entity_id}
+
+
+def _select_robot(
+    clause: Clause,
+    robots: tuple[Robot, ...],
+    previous: CleanTask | None,
+    *,
+    robot_entity_id: str | None = None,
+) -> Robot:
+    candidates = _context_candidates(clause, robots, robot_entity_id)
     for values in clause.mentions.values():
         candidates &= {robot.entity_id for robot, _ in values}
     if not clause.mentions and previous:
@@ -761,10 +814,14 @@ def _inherit_target(
 
 
 def _clause(
-    text: str, robots: tuple[Robot, ...], previous: CleanTask | None
+    text: str,
+    robots: tuple[Robot, ...],
+    previous: CleanTask | None,
+    *,
+    robot_entity_id: str | None = None,
 ) -> CleanTask:
     clause = _prepare_clause(text, robots)
-    robot = _select_robot(clause, robots, previous)
+    robot = _select_robot(clause, robots, previous, robot_entity_id=robot_entity_id)
     rooms, zones = _targets(clause, robot)
     _check_mode_scope(clause, robot)
     if rooms:
@@ -790,7 +847,9 @@ def _clause(
     return structured_task(robots, robot.entity_id, clause.mode, "all")
 
 
-def plan_text(text: str, robots: tuple[Robot, ...]) -> list[CleanTask]:
+def plan_text(
+    text: str, robots: tuple[Robot, ...], *, robot_entity_id: str | None = None
+) -> list[CleanTask]:
     """Resolve every step before exposing any executable plan."""
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
         fail("invalid_text", "Скажите, что и где нужно убрать.")
@@ -802,5 +861,12 @@ def plan_text(text: str, robots: tuple[Robot, ...]) -> list[CleanTask]:
         fail("invalid_sequence", "Уточните последовательность уборки.")
     tasks: list[CleanTask] = []
     for clause in clauses:
-        tasks.append(_clause(clause, robots, tasks[-1] if tasks else None))
+        tasks.append(
+            _clause(
+                clause,
+                robots,
+                tasks[-1] if tasks else None,
+                robot_entity_id=robot_entity_id if not tasks else None,
+            )
+        )
     return tasks

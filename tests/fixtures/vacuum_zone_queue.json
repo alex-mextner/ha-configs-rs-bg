@@ -1,0 +1,121 @@
+{
+  "accepted_response": {
+    "ok": true,
+    "status": "started",
+    "accepted_queue_id": "22222222222222222222222222222222",
+    "message": "Пылесос принял команду. Выполнение отслеживается.",
+    "plan": [
+      {
+        "robot_entity_id": "vacuum.fixture",
+        "cleaning_mode": "vacuum_only",
+        "target_type": "zone",
+        "segments": [],
+        "zone": [
+          [
+            100,
+            100,
+            200,
+            200
+          ]
+        ],
+        "map_id": "fixture-map-a",
+        "label": "Колян: Зона 2",
+        "suction_level": null,
+        "zone_id": "2",
+        "zone_name": "Зона 2"
+      },
+      {
+        "robot_entity_id": "vacuum.fixture",
+        "cleaning_mode": "vacuum_only",
+        "target_type": "zone",
+        "segments": [],
+        "zone": [
+          [
+            250,
+            100,
+            350,
+            200
+          ]
+        ],
+        "map_id": "fixture-map-a",
+        "label": "Колян: Зона 3",
+        "suction_level": null,
+        "zone_id": "3",
+        "zone_name": "Зона 3"
+      }
+    ]
+  },
+  "accepted_snapshot": {
+    "queue_status": "starting",
+    "queue_robot_entity_id": "vacuum.fixture",
+    "accepted_queue_id": "22222222222222222222222222222222",
+    "queue": [
+      {
+        "robot_entity_id": "vacuum.fixture",
+        "cleaning_mode": "vacuum_only",
+        "target_type": "zone",
+        "segments": [],
+        "zone": [
+          [
+            100,
+            100,
+            200,
+            200
+          ]
+        ],
+        "map_id": "fixture-map-a",
+        "label": "Колян: Зона 2",
+        "suction_level": null,
+        "zone_id": "2",
+        "zone_name": "Зона 2"
+      },
+      {
+        "robot_entity_id": "vacuum.fixture",
+        "cleaning_mode": "vacuum_only",
+        "target_type": "zone",
+        "segments": [],
+        "zone": [
+          [
+            250,
+            100,
+            350,
+            200
+          ]
+        ],
+        "map_id": "fixture-map-a",
+        "label": "Колян: Зона 3",
+        "suction_level": null,
+        "zone_id": "3",
+        "zone_name": "Зона 3"
+      }
+    ],
+    "queue_message": "Ожидаю подтверждение начала уборки."
+  },
+  "after_first_step_snapshot": {
+    "queue_status": "starting",
+    "queue_robot_entity_id": "vacuum.fixture",
+    "accepted_queue_id": "22222222222222222222222222222222",
+    "queue": [
+      {
+        "robot_entity_id": "vacuum.fixture",
+        "cleaning_mode": "vacuum_only",
+        "target_type": "zone",
+        "segments": [],
+        "zone": [
+          [
+            250,
+            100,
+            350,
+            200
+          ]
+        ],
+        "map_id": "fixture-map-a",
+        "label": "Колян: Зона 3",
+        "suction_level": null,
+        "zone_id": "3",
+        "zone_name": "Зона 3"
+      }
+    ],
+    "queue_message": "Ожидаю подтверждение начала уборки."
+  }
+}

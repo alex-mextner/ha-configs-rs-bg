@@ -1,0 +1,7 @@
+{
+  "queue_status": "cancelled",
+  "queue_robot_entity_id": "vacuum.fixture",
+  "accepted_queue_id": "11111111111111111111111111111111",
+  "queue": [],
+  "queue_message": "Очередь отменена. Текущая уборка физически не остановлена."
+}

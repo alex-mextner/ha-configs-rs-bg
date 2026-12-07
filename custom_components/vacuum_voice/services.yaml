@@ -60,6 +60,14 @@ clean:
       description: Необязательная мощность из suction_levels текущего каталога.
       selector:
         text:
+    zone_id:
+      description: Устойчивый идентификатор зоны из плана карточки; передается вместе с zone_name.
+      selector:
+        text:
+    zone_name:
+      description: Имя этой зоны в плане и активной очереди.
+      selector:
+        text:
     expected_map_id:
       selector:
         text:
@@ -90,6 +98,10 @@ cancel:
       selector:
         entity:
           domain: vacuum
+    accepted_queue_id:
+      description: Идентификатор принятой очереди из ответа запуска или каталога; устаревшая очередь не отменяется.
+      selector:
+        text:
 enrollment_start:
   name: Начать привязку владельца навыка
   description: Только администратор. Создает отдельный URL на десять минут; уборка через него невозможна.

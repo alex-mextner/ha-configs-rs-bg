@@ -113,6 +113,8 @@ TASK_FIELDS = {
     vol.Optional("zone"): list,
     vol.Optional("expected_map_id"): cv.string,
     vol.Optional("suction_level"): cv.string,
+    vol.Optional("zone_id"): cv.string,
+    vol.Optional("zone_name"): cv.string,
 }
 TASK_SCHEMA = vol.Schema(TASK_FIELDS)
 TEXT_FIELDS = {vol.Required("text"): cv.string}
@@ -138,7 +140,14 @@ SERVICE_SCHEMAS = {
         }
     ),
     "catalog": vol.Schema({}),
-    "cancel": vol.Schema({vol.Optional("robot_entity_id"): cv.entity_id}),
+    "cancel": vol.Schema(
+        {
+            vol.Optional("robot_entity_id"): cv.entity_id,
+            vol.Optional("accepted_queue_id"): vol.All(
+                cv.string, vol.Match(r"^[a-f0-9]{32}$")
+            ),
+        }
+    ),
 }
 
 
@@ -256,23 +265,53 @@ class Router:
         """Prepare metadata; installation remains an explicit HA action."""
         return await async_prepare_voice_pack(self.hass, call, self.backend.catalog())
 
-    async def voice(self, text: str, robots: tuple[Robot, ...]) -> dict[str, Any]:
+    async def voice(
+        self,
+        text: str,
+        robots: tuple[Robot, ...],
+        *,
+        robot_entity_id: str | None = None,
+        accepted_queue_id: str | None = None,
+    ) -> dict[str, Any]:
         """Only cleaning, queue status and queue cancellation are public commands."""
         command, preview = voice_preview(text)
         if not preview:
-            if " ".join(tokens(command)) in STATUS_COMMANDS:
-                return {"ok": True, "message": self.engine.message}
-            try:
-                cancelling, entity_id = cancellation_target(command, robots)
-            except PlanError as error:
-                return rejected(error)
-            if cancelling:
-                return await self.engine.cancel_and_wait(entity_id)
-        result = await self.command(command, dry_run=preview, robots=robots)
+            control = await self._voice_control(
+                command, robots, robot_entity_id, accepted_queue_id
+            )
+            if control is not None:
+                return control
+        result = await self.command(
+            command, dry_run=preview, robots=robots, robot_entity_id=robot_entity_id
+        )
         if preview and result.get("ok"):
             labels = "; ".join(task["label"] for task in result["plan"])
             result["message"] = f"Проверка: {labels}. Уборка не запущена."
         return result
+
+    async def _voice_control(
+        self,
+        command: str,
+        robots: tuple[Robot, ...],
+        robot_entity_id: str | None,
+        accepted_queue_id: str | None,
+    ) -> dict[str, Any] | None:
+        """Keep named, accepted-plan and explicit global cancellation distinct."""
+        if " ".join(tokens(command)) in STATUS_COMMANDS:
+            return {"ok": True, "message": self.engine.message}
+        try:
+            cancelling, entity_id = cancellation_target(command, robots)
+        except PlanError as error:
+            return rejected(error)
+        if not cancelling:
+            return None
+        if entity_id is not None:
+            return await self.engine.cancel_and_wait(entity_id)
+        if accepted_queue_id is not None:
+            return await self.engine.cancel_and_wait(
+                accepted_queue_id=accepted_queue_id
+            )
+        return await self.engine.cancel_and_wait(robot_entity_id)
 
     async def command(
         self,
@@ -281,11 +320,14 @@ class Router:
         dry_run: bool,
         context: Context | None = None,
         robots: tuple[Robot, ...] | None = None,
+        robot_entity_id: str | None = None,
     ) -> dict[str, Any]:
         """Return a complete validated plan or a precise refusal."""
         try:
             tasks = plan_text(
-                text, self.backend.catalog() if robots is None else robots
+                text,
+                self.backend.catalog() if robots is None else robots,
+                robot_entity_id=robot_entity_id,
             )
         except PlanError as error:
             return rejected(error)
@@ -324,6 +366,8 @@ class Router:
                     segments=record.get("segments"),
                     zone=record.get("zone"),
                     suction_level=record.get("suction_level"),
+                    zone_id=record.get("zone_id"),
+                    zone_name=record.get("zone_name"),
                 )
                 expected = record.get("expected_map_id")
                 if (task.target_type == "zone" and not expected) or (
@@ -339,7 +383,9 @@ class Router:
 
     async def _authorized_cancel(self, call: ServiceCall) -> dict[str, Any]:
         return await self.engine.cancel_and_wait(
-            call.data.get("robot_entity_id"), context=call.context
+            call.data.get("robot_entity_id"),
+            accepted_queue_id=call.data.get("accepted_queue_id"),
+            context=call.context,
         )
 
     @callback
