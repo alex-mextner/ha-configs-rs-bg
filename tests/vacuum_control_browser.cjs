@@ -312,6 +312,30 @@ async function verifySettings() {
   log(evidence.checks.at(-1));
 }
 
+async function verifyDarkTheme() {
+  await page.getByRole("button", { name: "Вернуться к карте", exact: true }).click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator("#workspace").evaluate((element) => { element.scrollTop = 0; });
+  await verifyLayout();
+  evidence.darkTheme = await page.evaluate(() => {
+    const root = window.fixtureCard.shadowRoot;
+    return {
+      page: getComputedStyle(document.body).backgroundColor,
+      card: getComputedStyle(root.querySelector("dialog")).backgroundColor,
+      text: getComputedStyle(root.querySelector("dialog")).color,
+      wetNotice: getComputedStyle(root.querySelector("#wet-requirement")).backgroundColor,
+    };
+  });
+  await screenshot("mobile-dark-popup.png");
+  await page.getByRole("button", { name: "Настройки пылесоса", exact: true }).click();
+  await screenshot("mobile-dark-settings.png");
+  await page.getByRole("button", { name: "Вернуться к карте", exact: true }).click();
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await screenshot("mobile-dark-compact-card.png");
+  evidence.checks.push("Dark-theme compact card, map popup and settings captured with the same mobile layout checks");
+  log(evidence.checks.at(-1));
+}
+
 async function main() {
   log("Starting synthetic mobile browser evidence; log=" + logPath);
   const url = await startServer();
@@ -343,6 +367,7 @@ async function main() {
   await verifyTerminalQueueResults();
   assert.deepEqual(await page.evaluate(() => window.fixtureCalls), []);
   await verifySettings();
+  await verifyDarkTheme();
   assert.deepEqual(pageErrors, []);
   evidence.commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   evidence.sources = Object.fromEntries(files.map((name) => [
