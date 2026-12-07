@@ -465,6 +465,46 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("session_id", observed)
         self.assertTrue(published.called)
 
+    async def test_voice_preview_cancel_keeps_an_active_queue_unchanged(self) -> None:
+        from custom_components.vacuum_voice.dialogs import Dialogs
+
+        router = self.hass.data["vacuum_voice"]
+        accepted = await self.call("execute", {"text": "Борис пропылесось кухню"})
+        self.assertTrue(accepted["ok"])
+        before = router.snapshot()
+        generation = router.engine.generation
+        dispatched = list(self.calls)
+        dialogs = Dialogs(
+            "test-skill", {"owner"}, router.voice, catalog=router.backend.catalog
+        )
+        payload = {
+            "version": "1.0",
+            "session": {
+                "skill_id": "test-skill",
+                "session_id": "preview-cancel",
+                "message_id": 1,
+                "new": True,
+                "user": {"user_id": "owner"},
+            },
+            "request": {
+                "type": "SimpleUtterance",
+                "command": "отмени очередь",
+                "original_utterance": (
+                    "Попроси Бориса сделать проверку команды отмени очередь"
+                ),
+            },
+        }
+        try:
+            response = await dialogs.handle(payload)
+            self.assertTrue(response["response"]["text"])
+            self.assertTrue(dialogs.last_request["preview"])
+            self.assertEqual(router.engine.generation, generation)
+            self.assertEqual(router.snapshot()["queue"], before["queue"])
+            self.assertEqual(router.snapshot()["queue_status"], before["queue_status"])
+            self.assertEqual(self.calls, dispatched)
+        finally:
+            dialogs.close()
+
     async def test_named_activation_reaches_real_status_and_queue_cancel(self) -> None:
         from custom_components.vacuum_voice.dialogs import Dialogs
 

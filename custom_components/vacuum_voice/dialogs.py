@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .core import (
@@ -117,6 +118,8 @@ def _continue_activation(
     """Answer this session's cleaning prompt without borrowing another user's target."""
     command, preview = voice_preview(text)
     words = tokens(command)
+    if words[:1] == ["сначала"]:
+        words = words[1:]
     first = SEQUENCE_RE.split(" ".join(words), maxsplit=1)[0]
     target = [] if has_robot_target(command, robots) else list(selector)
     if not set(tokens(first)) & ACTIONS and has_spatial_target(first, robots):
@@ -158,6 +161,16 @@ def _activation_command(
     return _preview_command(" ".join((*selector, *command)), preview=preview)
 
 
+@dataclass(frozen=True, slots=True)
+class _RequestRecord:
+    """Bind one replay identity to its execution and observable completion."""
+
+    fingerprint: str
+    created_at: float
+    task: asyncio.Task[dict[str, Any]]
+    observation: dict[str, Any]
+
+
 class Dialogs:
     """Coalesce retries while retaining an in-flight physical dispatch on timeout."""
 
@@ -175,18 +188,16 @@ class Dialogs:
         self.skill_id, self.user_ids, self.command = skill_id, user_ids, command
         self.timeout = timeout
         self.catalog = catalog
-        self.requests: dict[
-            tuple[str, str, str, int], tuple[str, float, asyncio.Task]
-        ] = {}
+        self.requests: dict[tuple[str, str, str, int], _RequestRecord] = {}
         self.contexts: dict[tuple[str, str, str], tuple[tuple[str, ...], float]] = {}
         self.on_update = on_update
         self.last_request: dict[str, Any] = {}
 
     def close(self) -> None:
         """Release request tasks only when Home Assistant itself is shutting down."""
-        for _, _, task in self.requests.values():
-            if not task.done():
-                task.cancel()
+        for record in self.requests.values():
+            if not record.task.done():
+                record.task.cancel()
         self.requests.clear()
         self.contexts.clear()
         self.last_request.clear()
@@ -221,23 +232,10 @@ class Dialogs:
         ):
             raise DialogsDeniedError
         _validate_new_session(session)
-        original = _original_utterance(request)
+        _original_utterance(request)
         robots = self.catalog() if self.catalog else ()
-        self.last_request = {
-            "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "command": text,
-            "original_utterance": original or "",
-            "normalized_command": "",
-            "preview": False,
-            "status": "processing",
-            "message": "",
-        }
-        session_key, text = self._session_command(session, request, robots)
-        self.last_request["normalized_command"] = text
-        self.last_request["preview"] = voice_preview(text)[1]
-        if self.on_update:
-            self.on_update()
-        return (*session_key, message_id), text, robots
+        key = (self.skill_id, user["user_id"], session_id, message_id)
+        return key, text, robots
 
     def _session_command(
         self,
@@ -278,20 +276,8 @@ class Dialogs:
         }
 
     async def handle(self, data: Any) -> dict[str, Any]:
-        """Authenticate, deduplicate, and answer within the Dialogs request budget."""
-        try:
-            key, text, robots = self._request(data)
-        except PlanError as error:
-            self._observe_result(
-                self.last_request,
-                {"ok": False, "message": error.message, "code": error.code},
-            )
-            return self.response(error.message)
-        observation = self.last_request
-        if not text:
-            message = "Скажите, какой пылесос, режим и комнату выбрать для уборки."
-            self._observe_result(observation, {"ok": True, "message": message})
-            return self.response(message)
+        """Authenticate and deduplicate before changing conversation context."""
+        key, _text, robots = self._request(data)
         request = data["request"]
         fingerprint = hashlib.sha256(
             json.dumps(
@@ -305,23 +291,31 @@ class Dialogs:
         ).hexdigest()
         now = time.monotonic()
         self.requests = {
-            k: value
-            for k, value in self.requests.items()
-            if not value[2].done() or now - value[1] < REPLAY_TTL
+            key: record
+            for key, record in self.requests.items()
+            if not record.task.done() or now - record.created_at < REPLAY_TTL
         }
         record = self.requests.get(key)
         if record:
-            if fingerprint != record[0]:
+            if fingerprint != record.fingerprint:
                 raise DialogsDeniedError
-            task = record[2]
+            task = record.task
+            self.last_request = record.observation
+            if self.on_update:
+                self.on_update()
         else:
-            if len(self.requests) >= MAX_REQUESTS:
-                return self.response("Слишком много запросов. Попробуйте позже.")
-            command = data["request"]["command"].strip()
-            if " ".join(tokens(command)) not in STATUS_COMMANDS | CANCEL_COMMANDS:
-                command = text
-            task = asyncio.create_task(self.command(command, robots))
-            self.requests[key] = (fingerprint, now, task)
+            try:
+                command, observation = self._prepare_request(data, robots)
+            except PlanError as error:
+                self._observe_result(
+                    self.last_request,
+                    {"ok": False, "message": error.message, "code": error.code},
+                )
+                return self.response(error.message)
+            task = asyncio.create_task(
+                self._execute_command(command, robots, observation)
+            )
+            self.requests[key] = _RequestRecord(fingerprint, now, task, observation)
         try:
             result = await asyncio.wait_for(asyncio.shield(task), self.timeout)
         except TimeoutError:
@@ -329,8 +323,51 @@ class Dialogs:
                 "Команда принята к обработке. Результат будет виден в Home Assistant; "
                 "повторять команду не нужно."
             )
-        self._observe_result(observation, result)
         return self.response(result["message"])
+
+    def _prepare_request(
+        self, data: dict[str, Any], robots: tuple[Robot, ...]
+    ) -> tuple[str, dict[str, Any]]:
+        """Normalize one new identity and keep its preview flag at dispatch."""
+        request = data["request"]
+        observation = {
+            "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "command": request["command"],
+            "original_utterance": request.get("original_utterance") or "",
+            "normalized_command": "",
+            "preview": False,
+            "status": "processing",
+            "message": "",
+        }
+        self.last_request = observation
+        if len(self.requests) >= MAX_REQUESTS:
+            fail("too_many_requests", "Слишком много запросов. Попробуйте позже.")
+        _, text = self._session_command(data["session"], request, robots)
+        observation["normalized_command"] = text
+        observation["preview"] = voice_preview(text)[1]
+        if self.on_update:
+            self.on_update()
+        command = request["command"].strip()
+        if observation["preview"] or " ".join(tokens(command)) not in (
+            STATUS_COMMANDS | CANCEL_COMMANDS
+        ):
+            command = text
+        return command, observation
+
+    async def _execute_command(
+        self,
+        command: str,
+        robots: tuple[Robot, ...],
+        observation: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Complete the observation even after the webhook response deadline."""
+        if command:
+            result = await self.command(command, robots)
+        else:
+            message = "Скажите, какой пылесос, режим и комнату выбрать для уборки."
+            result = {"ok": True, "message": message}
+        self._observe_result(observation, result)
+        return result
 
     def _observe_result(
         self, observation: dict[str, Any], result: dict[str, Any]
