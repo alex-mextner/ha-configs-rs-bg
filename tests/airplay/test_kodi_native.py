@@ -220,6 +220,7 @@ class KodiHost(http.server.ThreadingHTTPServer):
         self.relay_port = relay_port
         self.actions: list[str] = []
         self.url = ""
+        self.player_open_file = ""
         self.player_open_file_hash = ""
         self.started_at = 0.0
         self.opened = threading.Event()
@@ -246,8 +247,9 @@ class KodiHost(http.server.ThreadingHTTPServer):
                 message = "Unexpected CI relay URL"
                 raise ValueError(message)
             parameters = airplay_open_parameters(str(action["session_id"]), url)
+            self.player_open_file = parameters["item"]["file"]
             self.player_open_file_hash = hashlib.sha256(
-                parameters["item"]["file"].encode()
+                self.player_open_file.encode()
             ).hexdigest()
             self.url = url
             self.started_at = time.monotonic()
@@ -718,8 +720,10 @@ class KodiNativeTests(unittest.TestCase):
         for secret in self.private_values:
             text = text.replace(secret, "[ci-credential]")
         host = getattr(self, "host", None)
-        if host is not None and host.url:
-            text = text.replace(host.url, "[synthetic-relay-url]")
+        if host is not None:
+            for url in (host.url, host.player_open_file):
+                if url:
+                    text = text.replace(url, "[synthetic-relay-url]")
         return text
 
     def retained_snapshot(self) -> tuple[bytes, str]:
