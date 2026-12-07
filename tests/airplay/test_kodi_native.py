@@ -35,6 +35,7 @@ from test_mux_callbacks import ANCHOR, access_units, checked
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/host"))
 from ha_host_airplay_intent import (  # noqa: E402
+    _inputstream_dependencies,
     airplay_open_parameters,
     settle_airplay_inputstream_prompt,
 )
@@ -566,6 +567,11 @@ class KodiNativeTests(unittest.TestCase):
         self.assertEqual(details.get("addonid"), AIRPLAY_INPUTSTREAM)
         self.assertEqual(details.get("version"), AIRPLAY_INPUTSTREAM_VERSION)
         self.assertFalse(details.get("broken"))
+        self.assertTrue(
+            _inputstream_dependencies(details.get("dependencies")),
+            "Actual Kodi dependency rows do not satisfy the production contract: "
+            + json.dumps(details.get("dependencies")),
+        )
         reported_path = str(details.get("path", ""))
         if reported_path.startswith("special://home/"):
             reported_path = str(
@@ -597,7 +603,7 @@ class KodiNativeTests(unittest.TestCase):
         self.stage = "inputstream-enable"
         params = {
             "addonid": AIRPLAY_INPUTSTREAM,
-            "properties": ["enabled", "version", "path", "broken"],
+            "properties": ["enabled", "version", "path", "broken", "dependencies"],
         }
         details = self.rpc.call("Addons.GetAddonDetails", params)["addon"]
         self.inputstream_evidence["initial_api_details"] = dict(details)
