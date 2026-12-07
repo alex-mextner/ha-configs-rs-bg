@@ -767,10 +767,10 @@ export class VacuumControlCard extends HTMLElement {
   }
 
   async _cancel() {
-    if (this._busy) return;
+    if (this._busy || !this._selected) return;
     this._busy = true; this._updateButtons();
     try {
-      const response = await this._call("cancel", {});
+      const response = await this._call("cancel", { robot_entity_id: this._selected });
       this._message(response.message || "Оставшиеся шаги отменены.", !response.ok);
     } catch (error) { this._message(error.message, true); }
     finally { this._busy = false; this._updateButtons(); }

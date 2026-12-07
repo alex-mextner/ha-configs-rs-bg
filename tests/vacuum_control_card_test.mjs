@@ -724,3 +724,44 @@ test("legacy running-to-halted snapshots retain their observed owner without exp
     assert.equal(card._els["active-section"].hidden, true);
   });
 });
+
+
+test("cancellation stays bound to its configured vacuum when another robot replaces the queue", async () => {
+  for (const refreshedSensor of [false, true]) {
+    const card = controller();
+    for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+    const ownTask = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only" };
+    card._sensor = { attributes: {
+      queue: [ownTask], queue_robot_entity_id: robot.entity_id, queue_status: "running",
+    } };
+    withDocument(() => card._updateActiveQueue());
+    assert.equal(card._els.cancel.hidden, false);
+    // The server has accepted B while A's rendered cancel action is still visible.
+    const replacementOwner = "vacuum.replacement";
+    if (refreshedSensor) card._sensor.attributes = {
+      queue: [{ ...ownTask, robot_entity_id: replacementOwner }],
+      queue_robot_entity_id: replacementOwner, queue_status: "running",
+    };
+    const requests = [];
+    card._hass.callWS = async (request) => {
+      requests.push(structuredClone(request));
+      return { response: { ok: false, message: "У этого пылесоса нет текущего плана." } };
+    };
+    await card._cancel();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].service, "cancel");
+    assert.deepEqual(requests[0].service_data, { robot_entity_id: robot.entity_id });
+    assert.equal(card._selected, robot.entity_id);
+    assert.equal(card._busy, false);
+  }
+});
+
+test("an unbound card never issues a global cancellation", async () => {
+  const card = controller();
+  card._selected = undefined;
+  const calls = [];
+  card._call = async (...args) => { calls.push(args); return { ok: true }; };
+  await card._cancel();
+  assert.deepEqual(calls, []);
+  assert.equal(card._busy, false);
+});
