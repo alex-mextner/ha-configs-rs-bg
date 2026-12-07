@@ -66,8 +66,9 @@ function node(tag, text, className) {
 /** This UI never installs a voice pack on open; submission is always explicit. */
 export function voicePackRequest(capability, values) {
   if (!capability?.supported || !capability.service) throw new Error("Установка озвучки недоступна.");
+  const sourceUrl = String(values.url ?? "").trim();
   let url;
-  try { url = new URL(values.url); } catch { throw new Error("Укажите полный адрес файла озвучки."); }
+  try { url = new URL(sourceUrl); } catch { throw new Error("Укажите полный адрес файла озвучки."); }
   if (url.protocol !== "https:" || url.username || url.password) {
     throw new Error("Укажите HTTPS адрес без пароля.");
   }
@@ -78,7 +79,7 @@ export function voicePackRequest(capability, values) {
     throw new Error("Размер пакета выходит за допустимый предел.");
   }
   if (!language || language.length > 64 || /[\r\n\u0000]/.test(language)) throw new Error("Укажите идентификатор озвучки из источника пакета.");
-  return { url: url.href, checksum: values.checksum.toLowerCase(), size, language };
+  return { url: sourceUrl, checksum: values.checksum.toLowerCase(), size, language };
 }
 
 export class VacuumControlSettings extends HTMLElement {
@@ -352,7 +353,7 @@ export class VacuumControlSettings extends HTMLElement {
     const value = voicePackRequest(capability, {
       url: pack.url, checksum: pack.md5, size: pack.size, language: pack.lang_id,
     });
-    if (value.url !== new URL(request.url).href || value.language !== request.lang_id) {
+    if (value.url !== request.url || value.language !== request.lang_id) {
       throw new Error("Данные пакета изменились. Подготовьте его заново.");
     }
     this._preparedVoice = {

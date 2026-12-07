@@ -1316,3 +1316,34 @@ test("actual Engine cancellation is explicit on the closed compact card and its 
   card._updateSummary();
   assert.doesNotMatch(card._els["card-state"].textContent, /План отменён/);
 });
+
+test("prepared voice URL remains byte-for-byte unchanged at installation", async () => {
+  const panel = settingsController();
+  const url = "https://fixture.invalid/packs/%2e%2e/voice.pkg";
+  panel._els["pack-url"].value = url;
+  await panel._prepareVoice();
+  assert.equal(panel.calls[0].service_data.url, url);
+  assert.equal(panel._els["install-voice"].disabled, false);
+  await panel._installVoice();
+  assert.equal(panel.calls.length, 2);
+  assert.equal(panel.calls[1][2].url, panel.calls[0].service_data.url);
+  assert.equal(panel.calls[1][2].md5, "a".repeat(32));
+  assert.equal(panel.calls[1][2].size, 100);
+});
+
+test("a preparation response for another exact URL cannot enable installation", async () => {
+  const panel = settingsController();
+  panel._els["pack-url"].value = "https://fixture.invalid/packs/%2e%2e/voice.pkg";
+  const original = panel._hass.callWS;
+  panel._hass.callWS = async (request) => {
+    const response = await original(request);
+    response.response.package.url = new URL(request.service_data.url).href;
+    return response;
+  };
+  await panel._prepareVoice();
+  assert.equal(panel._preparedVoice, undefined);
+  assert.equal(panel._els["install-voice"].disabled, true);
+  await panel._installVoice();
+  assert.equal(panel.calls.length, 1);
+  assert.match(panel._els.message.textContent, /Данные пакета изменились/);
+});
