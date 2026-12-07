@@ -1069,3 +1069,20 @@ test("map deadline exposes Retry and then reloads the same geometry identity", a
   assert.equal(card._els["map-note"].hidden, true);
   assert.equal(card._els["retry-map"].hidden, true);
 });
+
+test("an unbound compact card never claims a legacy unresolved queue result", () => {
+  const card = controller();
+  card._selected = undefined;
+  card._robots = [];
+  card._config = { catalog_entity: "sensor.vacuum_voice" };
+  for (const id of ["card-title", "popup-title", "card-state", "device-state", "open",
+    "active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+  for (const status of ["halted", "unconfirmed"]) {
+    card._sensor = { attributes: { queue: [], queue_status: status } };
+    card._updateSummary();
+    withDocument(() => card._updateActiveQueue());
+    assert.equal(card._els["card-state"].textContent, "Укажите пылесос в настройках карточки");
+    assert.doesNotMatch(card._els.open.attributes["aria-label"], /приостановлен|не подтверждён/);
+    assert.equal(card._els["active-section"].hidden, true);
+  }
+});
