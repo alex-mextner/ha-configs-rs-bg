@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import importlib
 import time
@@ -10,10 +11,43 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from runpy import run_path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 fixture = run_path(str(Path(__file__).with_name("test_vacuum_voice_engine.py")))
+
+
+def load_voice_router(core, dialogs, engine) -> type:
+    """Load the production voice boundary without importing Home Assistant."""
+    path = Path(__file__).parents[1] / "custom_components/vacuum_voice/__init__.py"
+    router = next(
+        node
+        for node in ast.parse(path.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "Router"
+    )
+    module = ast.parse(
+        "from __future__ import annotations\nclass VoiceRouter:\n    pass\n"
+    )
+    module.body[1].body = [
+        node
+        for node in router.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name in {"voice", "_voice_control", "command"}
+    ]
+    namespace = {
+        **{
+            name: value
+            for name, value in vars(core).items()
+            if not name.startswith("__")
+        },
+        "voice_preview": dialogs.voice_preview,
+        "rejected": engine.rejected,
+    }
+    with TemporaryDirectory(prefix="vacuum-voice-router-") as directory:
+        module_path = Path(directory) / "voice_router.py"
+        module_path.write_text(ast.unparse(module))
+        return run_path(str(module_path), init_globals=namespace)["VoiceRouter"]
 
 
 class DialogsQueueTests(unittest.IsolatedAsyncioTestCase):
@@ -37,26 +71,12 @@ class DialogsQueueTests(unittest.IsolatedAsyncioTestCase):
         self.engine = engine_module.Engine(self.backend)
         self.scopes = []
 
+        router = load_voice_router(self.core, self.module, engine_module)()
+        router.engine, router.backend = self.engine, self.backend
+
         async def command(text: str, robots: tuple, **scope: str) -> dict:
             self.scopes.append(dict(scope))
-            command, preview = self.module.voice_preview(text)
-            if (
-                not preview
-                and " ".join(self.core.tokens(command)) in self.core.STATUS_COMMANDS
-            ):
-                return {"ok": True, "message": self.engine.message}
-            cancelling, explicit = self.core.cancellation_target(command, robots)
-            if cancelling and not preview:
-                return await self.engine.cancel_and_wait(
-                    explicit or scope.get("robot_entity_id"),
-                    accepted_queue_id=None
-                    if explicit
-                    else scope.get("accepted_queue_id"),
-                )
-            tasks = self.core.plan_text(
-                command, robots, robot_entity_id=scope.get("robot_entity_id")
-            )
-            return await self.engine.submit(tasks, dry_run=preview)
+            return await router.voice(text, robots, **scope)
 
         self.dialogs = self.module.Dialogs(
             "skill", {"owner"}, command, catalog=self.backend.catalog, timeout=1
@@ -273,6 +293,145 @@ class DialogsQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.dialogs.last_request["status"], "complete")
             self.assertEqual(self.engine.status, "cancelled")
             self.assertEqual(self.engine.tasks, [])
+
+    async def _expired_replacement(self) -> dict:
+        clock = [1000.0]
+        local_time = SimpleNamespace(
+            monotonic=lambda: clock[0], strftime=time.strftime, gmtime=time.gmtime
+        )
+        clock_patch = patch.object(self.module, "time", local_time)
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
+        old = await self._start_owned_queue()
+        await self.engine.cancel_and_wait(accepted_queue_id=old)
+        before = await self._start_replacement()
+        clock[0] = 1301.0
+        return before
+
+    async def test_greeting_then_explicit_generic_cancel_keeps_global_intent(
+        self,
+    ) -> None:
+        greeting = self.payload("", 0, launch=True)
+        greeting["request"]["original_utterance"] = ""
+        await self.dialogs.handle(greeting)
+        await self._start_replacement()
+        request = self.payload("отмени очередь", 1)
+        request["request"]["original_utterance"] = "Попроси пылесос отмени очередь"
+        await self.dialogs.handle(request)
+        self.assertEqual(self.scopes[-1], {})
+        self.assertEqual(self.engine.status, "cancelled")
+
+    async def test_explicit_global_after_expiry_is_one_request_only(self) -> None:
+        await self._expired_replacement()
+        request = self.payload("отмени очередь", 2)
+        request["request"]["original_utterance"] = "Попроси пылесос отмени очередь"
+        first = await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "complete")
+        self.assertEqual(self.scopes[-1], {})
+        self.assertEqual(self.engine.status, "cancelled")
+        before = await self._start_replacement()
+        callback_count = len(self.scopes)
+        self.assertEqual(await self.dialogs.handle(request), first)
+        self.assertEqual(len(self.scopes), callback_count)
+        self.assertEqual(self.engine.snapshot(), before)
+        changed = self.payload("отмени очередь", 2)
+        with self.assertRaises(self.module.DialogsDeniedError):
+            await self.dialogs.handle(changed)
+        await self._assert_lost_scope_refused(3)
+
+    async def test_mismatched_original_does_not_grant_global_cancel(self) -> None:
+        before = await self._expired_replacement()
+        callback_count = len(self.scopes)
+        request = self.payload("отмени очередь", 2)
+        request["request"]["original_utterance"] = "Попроси пылесос покажи статус"
+        first = await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        self.assertEqual(self.engine.snapshot(), before)
+        self.assertEqual(len(self.scopes), callback_count)
+        self.assertEqual(await self.dialogs.handle(request), first)
+        self.assertEqual(len(self.scopes), callback_count)
+
+    async def test_named_current_cancel_has_priority_over_generic_original(
+        self,
+    ) -> None:
+        before = await self._expired_replacement()
+        request = self.payload("Борис отмени очередь", 2)
+        request["request"]["original_utterance"] = (
+            "Попроси пылесос Борис отмени очередь"
+        )
+        await self.dialogs.handle(request)
+        self.assertEqual(self.engine.snapshot(), before)
+
+    async def test_floor_current_cancel_has_priority_over_generic_original(
+        self,
+    ) -> None:
+        self.backend.robots = (
+            replace(self.backend.robots[0], floor="Первый этаж"),
+            replace(self.backend.robots[1], floor="Второй этаж"),
+        )
+        before = await self._expired_replacement()
+        request = self.payload("отмени очередь на первом этаже", 2)
+        request["request"]["original_utterance"] = (
+            "Попроси пылесос отмени очередь на первом этаже"
+        )
+        await self.dialogs.handle(request)
+        self.assertEqual(self.engine.snapshot(), before)
+
+    async def test_catalog_robot_in_original_is_not_generic_global_intent(self) -> None:
+        before = await self._expired_replacement()
+        self.backend.robots = (
+            replace(self.backend.robots[0], name="Пылесос"),
+            self.backend.robots[1],
+        )
+        request = self.payload("отмени очередь", 2)
+        request["request"]["original_utterance"] = "Попроси пылесос отмени очередь"
+        await self.dialogs.handle(request)
+        self.assertEqual(self.engine.snapshot(), before)
+
+    async def test_preview_in_original_never_grants_global_cancel(self) -> None:
+        before = await self._expired_replacement()
+        request = self.payload("отмени очередь", 2)
+        request["request"]["original_utterance"] = (
+            "Попроси пылесос проверь команду отмени очередь"
+        )
+        await self.dialogs.handle(request)
+        self.assertEqual(self.engine.snapshot(), before)
+        await self._assert_lost_scope_refused(3)
+
+    async def _assert_non_generic_original_refused(self, original: str) -> None:
+        before = await self._expired_replacement()
+        callback_count = len(self.scopes)
+        request = self.payload("отмени очередь", 2)
+        request["request"]["original_utterance"] = original
+        first = await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        self.assertEqual(self.engine.snapshot(), before)
+        self.assertEqual(len(self.scopes), callback_count)
+        self.assertEqual(await self.dialogs.handle(request), first)
+        self.assertEqual(len(self.scopes), callback_count)
+
+    async def test_polite_original_is_not_a_generic_invocation(self) -> None:
+        await self._assert_non_generic_original_refused("пожалуйста отмени очередь")
+
+    async def test_unknown_original_selector_is_not_generic(self) -> None:
+        await self._assert_non_generic_original_refused(
+            "Попроси неизвестного отмени очередь"
+        )
+
+    async def test_empty_original_selector_is_not_generic(self) -> None:
+        await self._assert_non_generic_original_refused("Попроси отмени очередь")
+
+    async def test_assistant_name_alone_is_not_generic(self) -> None:
+        await self._assert_non_generic_original_refused("Алиса отмени очередь")
+
+    async def test_full_literal_command_is_not_reinterpreted_as_metadata(self) -> None:
+        before = await self._expired_replacement()
+        callback_count = len(self.scopes)
+        request = self.payload("Попроси пылесос отмени очередь", 2)
+        await self.dialogs.handle(request)
+        self.assertEqual(self.dialogs.last_request["status"], "rejected")
+        self.assertEqual(self.engine.snapshot(), before)
+        self.assertEqual(len(self.scopes), callback_count)
 
 
 if __name__ == "__main__":

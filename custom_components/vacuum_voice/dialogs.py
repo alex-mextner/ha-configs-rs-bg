@@ -170,6 +170,7 @@ class _RequestScope:
     accepted_queue_id: str | None = None
     preview: bool = False
     cancelling: bool = False
+    explicit_global_cancel: bool = False
 
 
 def _continue_activation(
@@ -236,6 +237,65 @@ class _RequestRecord:
     task: asyncio.Future[dict[str, Any]]
     observation: dict[str, Any]
     scope: _RequestScope | None
+
+
+def _cancellation_invocation(
+    text: str, original: str | None, robots: tuple[Robot, ...]
+) -> tuple[str, bool]:
+    """Retain matching cancellation intent without restoring conversation scope."""
+    words, command = tokens(original or ""), tokens(text)
+    if (
+        " ".join(command) not in CANCEL_COMMANDS
+        or len(words) <= len(command)
+        or words[-len(command) :] != command
+    ):
+        return text, False
+    target = _activation_prefix(words[: -len(command)])
+    if not target:
+        return text, False
+    target_text, preview = voice_preview(" ".join(target))
+    selector, _action = activation_target(target_text, robots)
+    selector = _specific_selector(selector, robots)
+    text = _preview_command(" ".join((*selector, *command)), preview=preview)
+    return text, not preview and not selector
+
+
+def _cancellation_scope(
+    scope: _RequestScope,
+    conversation: _Conversation,
+    robots: tuple[Robot, ...],
+    *,
+    explicit_entity_id: str | None,
+    continue_prompt: bool,
+) -> _RequestScope:
+    """Keep per-request intent distinct from a remembered robot or accepted queue."""
+    if (
+        scope.explicit_global_cancel
+        and not scope.preview
+        and explicit_entity_id is None
+    ):
+        return replace(scope, cancelling=True)
+    if (
+        not scope.preview
+        and explicit_entity_id is None
+        and conversation.robot_entity_id is None
+        and conversation.accepted_queue_id is None
+        and not conversation.global_cancel_allowed
+    ):
+        fail(
+            "missing_cancel_scope",
+            "Назовите пылесос, очередь которого нужно отменить.",
+        )
+    if explicit_entity_id is None and continue_prompt:
+        if not scope.preview and conversation.accepted_queue_id:
+            return replace(
+                scope,
+                accepted_queue_id=conversation.accepted_queue_id,
+                cancelling=True,
+            )
+        _validate_selection(conversation.robot_entity_id, robots)
+        scope = replace(scope, robot_entity_id=conversation.robot_entity_id)
+    return replace(scope, cancelling=not scope.preview)
 
 
 class Dialogs:
@@ -325,6 +385,11 @@ class Dialogs:
             self.contexts.pop(session_key, None)
         continued = session_key in self.contexts
         text = _activation_command(text.strip(), original, new_session, robots)
+        explicit_global_cancel = False
+        if not new_session:
+            text, explicit_global_cancel = _cancellation_invocation(
+                text, original, robots
+            )
         if not continued:
             if len(self.contexts) >= MAX_REQUESTS:
                 fail("too_many_requests", "Слишком много запросов. Попробуйте позже.")
@@ -347,6 +412,7 @@ class Dialogs:
             conversation.identity,
             session["message_id"],
             preview=voice_preview(text)[1],
+            explicit_global_cancel=explicit_global_cancel,
         )
         return self._followup_command(scope, text, robots, continue_prompt=continued)
 
@@ -362,27 +428,13 @@ class Dialogs:
         command, _preview = voice_preview(text)
         cancelling, explicit_entity_id = cancellation_target(command, robots)
         if cancelling:
-            if (
-                not scope.preview
-                and explicit_entity_id is None
-                and conversation.robot_entity_id is None
-                and conversation.accepted_queue_id is None
-                and not conversation.global_cancel_allowed
-            ):
-                fail(
-                    "missing_cancel_scope",
-                    "Назовите пылесос, очередь которого нужно отменить.",
-                )
-            if explicit_entity_id is None and continue_prompt:
-                if not scope.preview and conversation.accepted_queue_id:
-                    return command, replace(
-                        scope,
-                        accepted_queue_id=conversation.accepted_queue_id,
-                        cancelling=True,
-                    )
-                _validate_selection(conversation.robot_entity_id, robots)
-                scope = replace(scope, robot_entity_id=conversation.robot_entity_id)
-            return text, replace(scope, cancelling=not scope.preview)
+            return text, _cancellation_scope(
+                scope,
+                conversation,
+                robots,
+                explicit_entity_id=explicit_entity_id,
+                continue_prompt=continue_prompt,
+            )
         if not text or " ".join(tokens(command)) in STATUS_COMMANDS:
             return text, scope
         if continue_prompt:
