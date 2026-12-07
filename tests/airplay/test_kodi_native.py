@@ -1,0 +1,688 @@
+# Copyright (c) 2026 alex-mextner
+"""Require a real Kodi 21 frame before a silent single-IDR sender reaches EOF."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import http.server
+import json
+import math
+import os
+import pwd
+import secrets
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from test_mux_callbacks import ANCHOR, access_units, checked
+
+ROOT = Path(__file__).resolve().parents[2]
+SCREEN = (640, 360)
+FRAME_BYTES = SCREEN[0] * SCREEN[1] * 3
+COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
+
+
+def free_port() -> int:
+    """Choose an ephemeral loopback endpoint inside the isolated native CI job."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def single_idr(folder: Path) -> Path:
+    """Encode exactly one original colored frame, with no audio or later AU."""
+    video = checked(
+        [
+            "/usr/bin/ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-threads",
+            "2",
+            "-f",
+            "lavfi",
+            "-i",
+            (
+                "color=c=0xff0000:size=320x180:rate=30,"
+                "drawbox=x=160:y=0:w=160:h=90:color=0x00ff00:t=fill,"
+                "drawbox=x=0:y=90:w=160:h=90:color=0x0000ff:t=fill,"
+                "drawbox=x=160:y=90:w=160:h=90:color=0xffff00:t=fill,format=yuv420p"
+            ),
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-x264-params",
+            "aud=1:keyint=30:min-keyint=30:bframes=0:scenecut=0",
+            "-f",
+            "h264",
+            "pipe:1",
+        ]
+    )
+    units = access_units(video)
+    if len(units) != 1:
+        message = f"Expected exactly one source AU, got {len(units)}"
+        raise AssertionError(message)
+    path = folder / "single-idr.packets"
+    path.write_bytes(struct.pack("!BQI", 1, ANCHOR, len(units[0])) + units[0])
+    return path
+
+
+def patch_pixels(frame: bytes, x: int, y: int) -> list[tuple[int, ...]]:
+    """Read a fixed 9-by-9 interior patch from a captured RGB24 screen."""
+    pixels = []
+    for row in range(y - 4, y + 5):
+        for column in range(x - 4, x + 5):
+            offset = (row * SCREEN[0] + column) * 3
+            pixels.append(tuple(frame[offset : offset + 3]))
+    return pixels
+
+
+def color_proof(frame: bytes) -> tuple[bool, list[list[int]]]:
+    """Inspect four interior image patches, away from Kodi's OSD and the pointer."""
+    if len(frame) != FRAME_BYTES:
+        message = f"Unexpected Xvfb frame size: {len(frame)}"
+        raise AssertionError(message)
+    means = []
+    matched = True
+    for (x, y), expected in zip(
+        ((160, 90), (480, 90), (160, 270), (480, 270)), COLORS, strict=True
+    ):
+        pixels = patch_pixels(frame, x, y)
+        means.append(
+            [round(sum(pixel[c] for pixel in pixels) / len(pixels)) for c in range(3)]
+        )
+        good = sum(
+            all(
+                abs(actual - target) <= 45
+                for actual, target in zip(pixel, expected, strict=True)
+            )
+            for pixel in pixels
+        )
+        matched &= good >= 0.9 * len(pixels)
+    return bool(matched), means
+
+
+class KodiRPC:
+    """Use the actual isolated Kodi JSON-RPC server; never substitute player state."""
+
+    def __init__(self, port: int, password: str) -> None:
+        """Bind this test client to one authenticated loopback server."""
+        self.url = f"http://127.0.0.1:{port}/jsonrpc"
+        self.authorization = (
+            "Basic " + base64.b64encode(f"airplay-ci:{password}".encode()).decode()
+        )
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def call(self, method: str, params: dict[str, object] | None = None) -> object:
+        """Send a bounded request to the dedicated CI profile only."""
+        request = urllib.request.Request(  # noqa: S310 - fixed authenticated loopback CI endpoint.
+            self.url,
+            data=json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+            ).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": self.authorization,
+            },
+        )
+        with self.opener.open(request, timeout=1) as response:
+            result = json.load(response)
+        if "error" in result:
+            message = f"Kodi {method} error: {result['error']}"
+            raise RuntimeError(message)
+        return result["result"]
+
+    def observe(self, url: str) -> dict[str, object]:
+        """Require exact active-file ownership and the deployed host's video fields."""
+        result: dict[str, object] = {"native_video": False, "file_matches": False}
+        players = self.call("Player.GetActivePlayers")
+        for player in players:
+            if player.get("type") != "video":
+                continue
+            player_id = player["playerid"]
+            item = self.call(
+                "Player.GetItem", {"playerid": player_id, "properties": ["file"]}
+            )
+            actual = item.get("item", {}).get("file", "")
+            props = self.call(
+                "Player.GetProperties",
+                {
+                    "playerid": player_id,
+                    "properties": ["speed", "currentvideostream", "time"],
+                },
+            )
+            after = self.call(
+                "Player.GetItem", {"playerid": player_id, "properties": ["file"]}
+            )
+            stable = actual == after.get("item", {}).get("file", "")
+            video = props.get("currentvideostream", {})
+            speed = props.get("speed")
+            valid = (
+                stable
+                and actual == url
+                and video.get("codec") in {"h264", "avc1"}
+                and type(video.get("width")) is int
+                and video["width"] > 0
+                and type(video.get("height")) is int
+                and video["height"] > 0
+                and type(speed) in {int, float}
+                and math.isfinite(speed)
+                and speed >= 0
+            )
+            result.update(
+                {
+                    "native_video": valid,
+                    "file_matches": stable and actual == url,
+                    "file_sha256": hashlib.sha256(actual.encode()).hexdigest(),
+                    "playerid": player_id,
+                    "properties": props,
+                }
+            )
+            break
+        return result
+
+
+class KodiHost(http.server.ThreadingHTTPServer):
+    """Translate the relay contract into real Kodi operations and observations."""
+
+    daemon_threads = True
+
+    def __init__(self, rpc: KodiRPC, relay_port: int) -> None:
+        """Keep the host boundary local to this one synthetic CI session."""
+        super().__init__(("127.0.0.1", 0), KodiHostHandler)
+        self.rpc = rpc
+        self.relay_port = relay_port
+        self.actions: list[str] = []
+        self.url = ""
+        self.started_at = 0.0
+        self.opened = threading.Event()
+        self.failure = ""
+        self.last_observation: dict[str, object] = {}
+
+    def action(self, action: dict[str, object]) -> str:
+        """Acknowledge readiness only after Kodi reports the native video stream."""
+        operation = str(action["operation"])
+        self.actions.append(operation)
+        if operation == "start":
+            url = str(action["url"])
+            parsed = urllib.parse.urlsplit(url)
+            if (
+                parsed.scheme != "http"
+                or parsed.hostname != "127.0.0.1"
+                or parsed.port != self.relay_port
+                or not parsed.path.endswith(".ts")
+                or parsed.username
+                or parsed.password
+                or parsed.query
+                or parsed.fragment
+            ):
+                message = "Unexpected CI relay URL"
+                raise ValueError(message)
+            self.url = url
+            self.started_at = time.monotonic()
+            try:
+                self.rpc.call("Player.Open", {"item": {"file": url}})
+            finally:
+                self.opened.set()
+            return "pending"
+        if operation == "stop":
+            observation = self.rpc.observe(self.url)
+            if observation.get("file_matches"):
+                self.rpc.call("Player.Stop", {"playerid": observation["playerid"]})
+            return "cancelled"
+        self.last_observation = self.rpc.observe(self.url)
+        if self.last_observation["native_video"]:
+            return "playing"
+        return "failed" if time.monotonic() - self.started_at >= 20 else "pending"
+
+
+class KodiHostHandler(http.server.BaseHTTPRequestHandler):
+    """Expose the same authenticated host-action endpoint used by the real relay."""
+
+    server: KodiHost
+
+    def log_message(self, *_args: object) -> None:
+        """Keep successful CI output free of local media capabilities."""
+
+    def do_POST(self) -> None:
+        """Route only this fixture's authenticated host actions to its Kodi profile."""
+        if self.path != "/kodi/airplay":
+            self.send_error(404)
+            return
+        if self.headers.get("X-HA-Host-Token") != "native-kodi-fixture":
+            self.send_error(403)
+            return
+        action = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        try:
+            status = self.server.action(action)
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
+            self.server.failure = type(error).__name__
+            status = "failed"
+        body = json.dumps(
+            {"ok": True, "status": status, "session_id": action["session_id"]}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        with contextlib.suppress(BrokenPipeError):
+            self.wfile.write(body)
+
+
+class KodiNativeTests(unittest.TestCase):
+    """Exercise actual Kodi demux, decode and screen output in hosted ARM64 CI."""
+
+    def setUp(self) -> None:
+        """Create a fresh dedicated-user Kodi/Xvfb session before starting any media."""
+        self.temporary = tempfile.TemporaryDirectory(prefix="airplay-kodi-native-")
+        self.addCleanup(self.temporary.cleanup)
+        self.folder = Path(self.temporary.name)
+        self.last_frame = b""
+        self.last_observation: dict[str, object] = {}
+        self.processes: list[subprocess.Popen[bytes]] = []
+        if os.geteuid() != 0 or os.environ.get("UXPLAY_KODI_USER") != "kodi-airplay-ci":
+            message = "Requires the isolated native CI dedicated-user setup"
+            raise AssertionError(message)
+        account = pwd.getpwnam("kodi-airplay-ci")
+        if (
+            account.pw_dir != os.environ["UXPLAY_KODI_HOME"]
+            or account.pw_dir != "/home/kodi-airplay-ci"
+        ):
+            message = "Dedicated Kodi profile does not match passwd HOME"
+            raise AssertionError(message)
+        self.account = account
+        self.profile = Path(account.pw_dir) / ".kodi"
+        if self.profile.exists():
+            message = "Dedicated CI Kodi profile must be fresh"
+            raise AssertionError(message)
+        self.profile.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, self.profile)
+        self.addCleanup(self.stop_processes)
+        self.configure_profile()
+        self.display = next(
+            (
+                f":{number}"
+                for number in range(90, 120)
+                if not Path(f"/tmp/.X{number}-lock").exists()  # noqa: S108 - X11 protocol lock, read only.
+                and not Path(f"/tmp/.X11-unix/X{number}").exists()  # noqa: S108 - X11 protocol socket, read only.
+            ),
+            "",
+        )
+        if not self.display:
+            message = "No unused display in the dedicated CI range"
+            raise AssertionError(message)
+        self.authority = self.profile / "airplay-ci.xauth"
+        checked(
+            [
+                "/usr/bin/xauth",
+                "-f",
+                str(self.authority),
+                "add",
+                self.display,
+                "MIT-MAGIC-COOKIE-1",
+                secrets.token_hex(16),
+            ]
+        )
+        self.authority.chmod(0o600)
+        os.chown(self.authority, account.pw_uid, account.pw_gid)
+        self.xvfb = self.spawn(
+            [
+                "/usr/bin/Xvfb",
+                self.display,
+                "-screen",
+                "0",
+                "640x360x24",
+                "-nolisten",
+                "tcp",
+                "-auth",
+                str(self.authority),
+            ],
+            "xvfb.log",
+        )
+        socket_path = Path(f"/tmp/.X11-unix/X{self.display[1:]}")  # noqa: S108 - standard X11 socket.
+        until = time.monotonic() + 5
+        while (
+            not socket_path.exists()
+            and time.monotonic() < until
+            and self.xvfb.poll() is None
+        ):
+            time.sleep(0.05)
+        self.assertTrue(
+            socket_path.exists(), "Xvfb did not create its isolated display"
+        )
+        self.kodi = self.spawn(
+            [
+                "/usr/sbin/runuser",
+                "-u",
+                account.pw_name,
+                "--",
+                "/usr/bin/env",
+                f"DISPLAY={self.display}",
+                f"XAUTHORITY={self.authority}",
+                "LIBGL_ALWAYS_SOFTWARE=1",
+                "LP_NUM_THREADS=2",
+                "/usr/bin/dbus-run-session",
+                "--",
+                os.environ["UXPLAY_KODI_BIN"],
+                "--standalone",
+                "--windowing=x11",
+                "-fs",
+            ],
+            "kodi-process.log",
+        )
+        self.wait_kodi()
+        self.baseline = self.capture(3)
+        self.assertFalse(
+            color_proof(self.baseline)[0],
+            "The Kodi GUI already matches the source frame",
+        )
+
+    def configure_profile(self) -> None:
+        """Enable authenticated RPC only in the fresh dedicated CI user's profile."""
+        account = self.account
+        userdata = self.profile / "userdata"
+        userdata.mkdir(mode=0o700)
+        port = free_port()
+        password = secrets.token_hex(24)
+        self.rpc = KodiRPC(port, password)
+        # Primary Kodi 21.2 profile settings; demux/probe/decoder defaults stay intact.
+        # https://github.com/xbmc/xbmc/blob/21.2-Omega/system/settings/settings.xml
+        settings = ET.Element("settings", {"version": "2"})
+        values = {
+            "services.webserver": "true",
+            "services.webserverport": str(port),
+            "services.webserverauthentication": "true",
+            "services.webserverusername": "airplay-ci",
+            "services.webserverpassword": password,
+            "services.esenabled": "false",
+            "services.zeroconf": "false",
+            "services.upnpserver": "false",
+            "services.upnprenderer": "false",
+            "services.airplay": "false",
+            "screensaver.mode": "",
+        }
+        for key, value in values.items():
+            ET.SubElement(settings, "setting", {"id": key}).text = value
+        config = userdata / "guisettings.xml"
+        config.write_bytes(
+            ET.tostring(settings, encoding="utf-8", xml_declaration=True)
+        )
+        config.chmod(0o600)
+        advanced = userdata / "advancedsettings.xml"
+        advanced.write_text(
+            "<advancedsettings><loglevel>1</loglevel><splash>false</splash>"
+            "<video><fullscreenonmoviestart>true</fullscreenonmoviestart></video>"
+            "</advancedsettings>\n"
+        )
+        for path in (self.profile, userdata, config, advanced):
+            os.chown(path, account.pw_uid, account.pw_gid)
+
+    def spawn(self, command: list[str], name: str) -> subprocess.Popen[bytes]:
+        """Launch only an owned CI process group with private automatic diagnostics."""
+        log = self.folder / name
+        with log.open("wb") as output:
+            log.chmod(0o600)
+            process = subprocess.Popen(  # noqa: S603 - fixed CI executables, no shell.
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                cwd=self.profile.parent,
+            )
+        self.processes.append(process)
+        return process
+
+    def stop_processes(self) -> None:
+        """Release only child groups and the local HTTP server created by this test."""
+        for process in reversed(self.processes):
+            if process.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=2)
+        host = getattr(self, "host", None)
+        if host is not None:
+            host.shutdown()
+            host.server_close()
+
+    def wait_kodi(self) -> None:
+        """Allow profile initialization separately from the unchanged 20-second proof."""
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline and self.kodi.poll() is None:
+            try:
+                result = self.rpc.call(
+                    "Application.GetProperties", {"properties": ["version"]}
+                )
+                self.version = result["version"]
+                self.assertEqual(
+                    self.version["major"], 21, "This regression models deployed Kodi 21"
+                )
+                self.assertEqual(self.rpc.call("Player.GetActivePlayers"), [])
+            except (OSError, ValueError, RuntimeError):
+                time.sleep(0.2)
+            else:
+                return
+        self.fail("Kodi JSON-RPC startup failed\n" + self.diagnostics())
+
+    def capture(self, timeout: float) -> bytes:
+        """Capture real X11 pixels, independently of Kodi's reported stream metadata."""
+        # FFmpeg's primary x11grab interface reads the Xvfb framebuffer:
+        # https://ffmpeg.org/ffmpeg-devices.html#x11grab
+        # It never subscribes to the relay's TS or decodes that media in a second player.
+        environment = dict(os.environ, XAUTHORITY=str(self.authority))
+        result = subprocess.run(  # noqa: S603 - fixed display capture, no shell.
+            [
+                "/usr/bin/ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-threads",
+                "1",
+                "-f",
+                "x11grab",
+                "-draw_mouse",
+                "0",
+                "-framerate",
+                "5",
+                "-video_size",
+                "640x360",
+                "-i",
+                self.display,
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            env=environment,
+            check=True,
+            capture_output=True,
+            timeout=timeout,
+        )
+        return result.stdout
+
+    def start_relay(self, fixture: Path) -> None:
+        """Connect actual native callbacks and Python relay to the real Kodi host adapter."""
+        binary = str(Path(os.environ["UXPLAY_FIXTURE_BIN"]).resolve())
+        wrapper = self.folder / "receiver-fixture"
+        wrapper.write_text(
+            "#!" + sys.executable + "\nimport os,sys\n"
+            "pipe=sys.argv[sys.argv.index('-kodi')+1]\n"
+            "from pathlib import Path\n"
+            "Path("
+            + repr(str(self.folder / "native.pid"))
+            + ").write_text(str(os.getpid()))\n"
+            "binary=" + repr(binary) + "\n"
+            "os.execv(binary,[binary,pipe,"
+            + repr(str(fixture))
+            + ",'video_only_kodi'])\n"
+        )
+        wrapper.chmod(0o700)
+        runtime = self.folder / "runtime"
+        runtime.mkdir(mode=0o700)
+        self.relay_port = free_port()
+        self.host = KodiHost(self.rpc, self.relay_port)
+        threading.Thread(target=self.host.serve_forever, daemon=True).start()
+        config = self.folder / "private.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "runtime_directory": str(runtime),
+                    "receiver": str(wrapper),
+                    "receiver_arguments": [],
+                    "host_url": f"http://127.0.0.1:{self.host.server_port}/kodi/airplay",
+                    "token": "native-kodi-fixture",
+                    "http_port": self.relay_port,
+                    "name": "Kodi sparse mirror proof",
+                }
+            )
+        )
+        config.chmod(0o600)
+        self.relay = self.spawn(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                str(ROOT / "scripts/host/ha_airplay_receiver.py"),
+                "--config",
+                str(config),
+            ],
+            "relay.log",
+        )
+
+    def diagnostics(self) -> str:
+        """Bound failure evidence to this synthetic profile, its processes and pixels."""
+        parts = [
+            json.dumps(
+                {
+                    "last_observation": self.last_observation,
+                    "host_failure": getattr(getattr(self, "host", None), "failure", ""),
+                }
+            )
+        ]
+        if self.last_frame:
+            parts.append(
+                json.dumps(
+                    {
+                        "rendered": color_proof(self.last_frame),
+                        "frame_sha256": hashlib.sha256(self.last_frame).hexdigest(),
+                    }
+                )
+            )
+        for path in (
+            self.folder / "relay.log",
+            self.folder / "xvfb.log",
+            self.folder / "kodi-process.log",
+            self.profile / "temp/kodi.log",
+        ):
+            if path.is_file():
+                with path.open("rb") as source:
+                    source.seek(max(0, path.stat().st_size - 7000))
+                    tail = source.read(7000).decode(errors="replace")
+                if getattr(self, "host", None) and self.host.url:
+                    tail = tail.replace(self.host.url, "[synthetic-relay-url]")
+                parts.append(f"{path.name}:\n" + tail)
+        return "\n".join(parts)
+
+    def test_single_idr_is_rendered_within_live_proof_deadline(self) -> None:
+        """A static silent mirror must show actual pixels before any later AU or EOF."""
+        # Kodi 21 is launched with its own unchanged demux/decode defaults. The test
+        # source contains one IDR and no later delta frame, audio packet or EOF that
+        # could make a buffered PES/decoder appear live only after source completion.
+        fixture = single_idr(self.folder)
+        self.start_relay(fixture)
+        self.assertTrue(
+            self.host.opened.wait(10), "No real Kodi Player.Open\n" + self.diagnostics()
+        )
+        deadline = self.host.started_at + 20
+        rendered = False
+        patches: list[list[int]] = []
+        while time.monotonic() < deadline:
+            if (
+                self.host.failure
+                or self.relay.poll() is not None
+                or self.kodi.poll() is not None
+            ):
+                break
+            try:
+                self.last_observation = self.rpc.observe(self.host.url)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.last_frame = self.capture(min(3, remaining))
+                rendered, patches = color_proof(self.last_frame)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                time.sleep(0.1)
+                continue
+            if rendered and self.last_observation.get("native_video"):
+                break
+            time.sleep(0.1)
+        elapsed = time.monotonic() - self.host.started_at
+        proof = (
+            rendered
+            and bool(self.last_observation.get("native_video"))
+            and elapsed <= 20
+        )
+        self.assertTrue(
+            proof,
+            f"No real Kodi frame and native-video proof within 20s (elapsed={elapsed:.3f})\n"
+            + self.diagnostics(),
+        )
+        self.assertEqual(self.host.actions.count("start"), 1)
+        self.assertNotIn("stop", self.host.actions)
+        self.assertIsNone(self.relay.poll(), "Relay exited before the live proof")
+        self.assertIsNone(self.kodi.poll(), "Kodi exited before the live proof")
+        # The mode holds its native source open for 25 seconds after the sole AU.
+        # A successful frame cannot have been unblocked by source EOF/cleanup.
+        os.kill(int((self.folder / "native.pid").read_text()), 0)
+        record = {
+            "schema": 1,
+            "scenario": "single_idr_silent_live",
+            "source_access_units": 1,
+            "source_alive": True,
+            "source_eof": False,
+            "deadline_seconds": 20,
+            "elapsed_seconds": round(elapsed, 3),
+            "kodi_version": self.version,
+            "observation": self.last_observation,
+            "baseline_pattern_present": False,
+            "rendered_pattern_present": True,
+            "rendered_patch_rgb": patches,
+            "frame_sha256": hashlib.sha256(self.last_frame).hexdigest(),
+        }
+        proof_path = Path(os.environ["UXPLAY_OUTPUT"]) / "kodi-render-proof.json"
+        proof_path.write_text(json.dumps(record, indent=2) + "\n")
+        proof_path.chmod(0o600)
+        print("kodi_native_proof " + json.dumps(record), flush=True)  # noqa: T201 - explicit CI evidence.
+
+
+if __name__ == "__main__":
+    unittest.main()
