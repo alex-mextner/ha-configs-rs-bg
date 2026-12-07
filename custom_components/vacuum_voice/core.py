@@ -650,6 +650,15 @@ def has_spatial_target(text: str, robots: tuple[Robot, ...]) -> bool:
     )
 
 
+def first_step_robot(text: str, robots: tuple[Robot, ...]) -> Robot:
+    """Resolve the first clause's robot without dispatching or inventing a default."""
+    words = tokens(text)
+    if words[:1] == ["сначала"]:
+        words = words[1:]
+    first = SEQUENCE_RE.split(" ".join(words), maxsplit=1)[0]
+    return _select_robot(_prepare_clause(first, robots), robots, None)
+
+
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
     words = tokens(text)
     if not words or words[-1] in {"в", "во", "на", "с", "для"}:

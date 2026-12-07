@@ -176,13 +176,16 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         self.payload["session"]["new"] = True
-        for original in (
-            "Попроси Бориса помыть спальню",
-            "Не попроси Бориса убери кухню",  # noqa: RUF001 - Russian negation.
-            "Попроси Бориса убери кухню и гостиную",
-            "Борис убери кухню",
+        for index, original in enumerate(
+            (
+                "Попроси Бориса помыть спальню",
+                "Не попроси Бориса убери кухню",  # noqa: RUF001 - Russian negation.
+                "Попроси Бориса убери кухню и гостиную",
+                "Борис убери кухню",
+            )
         ):
             data = deepcopy(self.payload)
+            data["session"]["message_id"] = index
             data["request"]["original_utterance"] = original
             with self.subTest(original=original):
                 response = await self.dialogs.handle(data)
@@ -241,13 +244,16 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         self.payload["session"]["new"] = True
-        for original in (
-            "Попроси Бориса помой весь дом затем убери кухню",
-            "Попроси Бориса гостиную убери кухню",
-            "Попроси неизвестного робота убери кухню",
+        for index, original in enumerate(
+            (
+                "Попроси Бориса помой весь дом затем убери кухню",
+                "Попроси Бориса гостиную убери кухню",
+                "Попроси неизвестного робота убери кухню",
+            )
         ):
             with self.subTest(original=original):
                 data = deepcopy(self.payload)
+                data["session"]["message_id"] = index
                 data["request"]["original_utterance"] = original
                 response = await self.dialogs.handle(data)
                 self.assertTrue(response["response"]["text"])
