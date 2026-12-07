@@ -238,7 +238,7 @@ class KodiHost(http.server.ThreadingHTTPServer):
                 parsed.scheme != "http"
                 or parsed.hostname != "127.0.0.1"
                 or parsed.port != self.relay_port
-                or not parsed.path.endswith(".ts")
+                or parsed.path != f"/airplay/{action['session_id']}.flv"
                 or parsed.username
                 or parsed.password
                 or parsed.query
@@ -668,7 +668,7 @@ class KodiNativeTests(unittest.TestCase):
             "binary=" + repr(binary) + "\n"
             "os.execv(binary,[binary,pipe,"
             + repr(str(fixture))
-            + ",'video_only_kodi'])\n"
+            + ",'flv_video_only_kodi'])\n"
         )
         wrapper.chmod(0o700)
         runtime = self.folder / "runtime"
@@ -772,37 +772,54 @@ class KodiNativeTests(unittest.TestCase):
 
     @staticmethod
     def transport_headers(data: bytes) -> dict[str, object]:
-        """Record fixed TS/PES headers; ffprobe supplies the actual PAT/PMT program map."""
-        counts: dict[int, int] = {}
-        starts = []
-        invalid = 0
-        for offset in range(0, len(data) - 187, 188):
-            packet = data[offset : offset + 188]
-            if packet[0] != 0x47:
-                invalid += 1
-                continue
-            pid = ((packet[1] & 31) << 8) | packet[2]
-            counts[pid] = counts.get(pid, 0) + 1
-            if not packet[1] & 0x40 or not packet[3] & 0x10 or len(starts) >= 32:
-                continue
-            payload_offset = 5 + packet[4] if packet[3] & 0x20 else 4
-            payload = packet[payload_offset:]
-            entry = {
-                "pid": pid,
-                "ts_offset": offset,
-                "payload_prefix_hex": payload[:32].hex(),
+        """Summarize bounded FLV tag boundaries after the frozen live proof failed."""
+        result: dict[str, object] = {"container": "flv", "bytes": len(data)}
+        if len(data) < 9 or data[:3] != b"FLV":
+            return result | {"header_complete": False}
+        header_size = int.from_bytes(data[5:9], "big")
+        result.update(version=data[3], flags=data[4], header_bytes=header_size)
+        if header_size < 9 or header_size + 4 > len(data):
+            return result | {"header_complete": False}
+        result.update(
+            header_complete=True,
+            previous_tag_size_zero=int.from_bytes(
+                data[header_size : header_size + 4], "big"
+            ),
+        )
+        tags: list[dict[str, object]] = []
+        offset = header_size + 4
+        while offset + 11 <= len(data) and len(tags) < 64:
+            size = int.from_bytes(data[offset + 1 : offset + 4], "big")
+            end = offset + 11 + size + 4
+            timestamp = int.from_bytes(data[offset + 4 : offset + 7], "big")
+            timestamp |= data[offset + 7] << 24
+            tag: dict[str, object] = {
+                "type": data[offset] & 31,
+                "offset": offset,
+                "payload_bytes": size,
+                "timestamp_ms": timestamp,
+                "complete": end <= len(data),
             }
-            if len(payload) >= 6 and payload[:3] == b"\x00\x00\x01":
-                entry["pes_stream_id"] = payload[3]
-                entry["pes_packet_length"] = int.from_bytes(payload[4:6], "big")
-            starts.append(entry)
-        return {
-            "packet_bytes": 188,
-            "packet_count_by_pid": counts,
-            "invalid_sync_packets": invalid,
-            "trailing_bytes": len(data) % 188,
-            "payload_unit_starts": starts,
-        }
+            tags.append(tag)
+            if end > len(data):
+                break
+            tag["previous_size_matches"] = (
+                int.from_bytes(data[end - 4 : end], "big") == 11 + size
+            )
+            payload = data[offset + 11 : end - 4]
+            if tag["type"] == 9 and len(payload) >= 5:
+                composition = int.from_bytes(payload[2:5], "big", signed=True)
+                tag.update(
+                    frame_type=payload[0] >> 4,
+                    codec_id=payload[0] & 15,
+                    avc_packet_type=payload[1],
+                    composition_time_ms=composition,
+                )
+            elif tag["type"] == 8 and len(payload) >= 2:
+                tag.update(sound_format=payload[0] >> 4, audio_packet_type=payload[1])
+            offset = end
+        result.update(tags=tags, trailing_bytes=len(data) - offset, tag_limit=64)
+        return result
 
     def offline_command(self, command: list[str]) -> tuple[bytes, dict[str, object]]:
         """Bound EOF-only diagnostics; these results never satisfy the live assertion."""
@@ -904,7 +921,7 @@ class KodiNativeTests(unittest.TestCase):
             snapshot_sha256=hashlib.sha256(data).hexdigest(),
             transport_headers=self.transport_headers(data),
         )
-        source = Path(os.environ["UXPLAY_OUTPUT"]) / "kodi-failure-retained.ts"
+        source = Path(os.environ["UXPLAY_OUTPUT"]) / "kodi-failure-retained.flv"
         source.write_bytes(data)
         source.chmod(0o600)
         record["snapshot_artifact"] = source.name
@@ -914,7 +931,7 @@ class KodiNativeTests(unittest.TestCase):
                 "-v",
                 "warning",
                 "-f",
-                "mpegts",
+                "flv",
                 "-count_frames",
                 "-show_programs",
                 "-show_streams",
@@ -946,7 +963,7 @@ class KodiNativeTests(unittest.TestCase):
                 "-threads",
                 "2",
                 "-f",
-                "mpegts",
+                "flv",
                 "-i",
                 str(source),
                 "-map",
@@ -956,6 +973,8 @@ class KodiNativeTests(unittest.TestCase):
                 "-an",
                 "-c:v",
                 "copy",
+                "-bsf:v",
+                "h264_mp4toannexb",
                 "-f",
                 "h264",
                 "pipe:1",
@@ -975,7 +994,7 @@ class KodiNativeTests(unittest.TestCase):
                 original = self.folder / "diagnostic-original-idr.h264"
                 original.write_bytes(packet[13:])
                 record["offline_original_frame"] = self.offline_frame(original, "h264")
-        decoded = self.offline_frame(source, "mpegts")
+        decoded = self.offline_frame(source, "flv")
         record["offline_retained_frame"] = decoded
         original_frame = record.get("offline_original_frame", {})
         record["offline_frame_matches_original"] = bool(
@@ -1004,6 +1023,7 @@ class KodiNativeTests(unittest.TestCase):
         record = {
             "schema": 1,
             "stage": self.stage,
+            "transport_container": "flv",
             "per_log_limit_bytes": limit,
             "logs": logs,
             "baseline": self.baseline_record,
@@ -1107,6 +1127,7 @@ class KodiNativeTests(unittest.TestCase):
         record = {
             "schema": 1,
             "scenario": "single_idr_silent_live",
+            "transport_container": "flv",
             "playback_mode": "realtime_playlist",
             "player_open_file_hash": self.host.player_open_file_hash,
             "source_access_units": 1,

@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Exercise native callback codecs through the isolated relay and its real HTTP output."""
 
 from __future__ import annotations
@@ -6,6 +7,7 @@ import contextlib
 import http.server
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -13,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -25,6 +28,7 @@ class PlaybackServer(http.server.ThreadingHTTPServer):
     """Capture the exact local media URL that the relay asks Kodi to open."""
 
     daemon_threads = True
+    expected_container = "mpegts"
 
     def __init__(self) -> None:
         """Initialize an isolated authenticated host-action boundary."""
@@ -83,7 +87,21 @@ class PlaybackHandler(http.server.BaseHTTPRequestHandler):
         self.server.actions.append(action)
         if action["operation"] == "start":
             url = action["url"]
-            if not url.startswith("http://127.0.0.1:") or not url.endswith(".ts"):
+            parsed = urllib.parse.urlsplit(url)
+            extension = {"mpegts": "ts", "flv": "flv"}[self.server.expected_container]
+            session = action["session_id"]
+            if (
+                not isinstance(session, str)
+                or re.fullmatch(r"[0-9a-f]{16}", session) is None
+                or parsed.scheme != "http"
+                or parsed.hostname != "127.0.0.1"
+                or parsed.port is None
+                or parsed.username
+                or parsed.password
+                or parsed.query
+                or parsed.fragment
+                or parsed.path != f"/airplay/{session}.{extension}"
+            ):
                 self.send_error(400)
                 return
             threading.Thread(

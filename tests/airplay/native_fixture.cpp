@@ -131,8 +131,10 @@ int main(int argc, char **argv) {
     kodi_socket = argv[1];
     use_audio = false;
     use_video = false;
-    if (kodi_renderer_init(argv[1]) != 0) return 3;
-    const std::string mode(argv[3]);
+    std::string mode(argv[3]);
+    const bool framed_flv = mode.rfind("flv_", 0) == 0;
+    if (framed_flv) mode.erase(0, 4);
+    if (kodi_renderer_init(argv[1], framed_flv) != 0) return 3;
     if (mode == "bootstrap_backpressure") return kodi_renderer_fixture_bootstrap();
     if (mode == "uri_policy") return kodi_uri_policy_fixture(argv[2]);
     fixture_audio_ct = (mode == "eld" || mode == "late_eld") ? 8 : 4;

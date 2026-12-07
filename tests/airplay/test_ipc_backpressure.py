@@ -105,24 +105,38 @@ class IpcBackpressureTests(unittest.TestCase):
                 output.write(unit)
         cls.binary = str(Path(os.environ["UXPLAY_FIXTURE_BIN"]).resolve())
 
-    def record(self, packet: bytes, events: list[dict], chunks: list[bytes]) -> None:
-        """Validate typed IPC framing before independent TS decoding."""
+    def record(
+        self,
+        packet: bytes,
+        events: list[dict],
+        chunks: list[bytes],
+        *,
+        framed_flv: bool = False,
+    ) -> None:
+        """Validate typed IPC framing before independent media decoding."""
         if packet[:1] == b"J":
             events.append(json.loads(packet[1:]))
             return
-        self.assertEqual(packet[:1], b"T")
-        self.assertGreaterEqual(len(packet), 197)
+        self.assertEqual(packet[:1], b"F" if framed_flv else b"T")
+        self.assertGreater(len(packet), 9)
         self.assertLessEqual(len(packet), 60169)
-        self.assertEqual((len(packet) - 9) % 188, 0)
+        if not framed_flv:
+            self.assertGreaterEqual(len(packet), 197)
+            self.assertEqual((len(packet) - 9) % 188, 0)
         starts = [event for event in events if event["event"] == "start"]
         self.assertTrue(starts, "Transport arrived before START")
         self.assertEqual(packet[1:9].hex(), starts[-1]["session"])
-        self.assertTrue(
-            all(packet[offset] == 0x47 for offset in range(9, len(packet), 188))
-        )
+        if framed_flv:
+            self.assertEqual(starts[-1].get("container"), "flv")
+        else:
+            self.assertTrue(
+                all(packet[offset] == 0x47 for offset in range(9, len(packet), 188))
+            )
         chunks.append(packet[9:])
 
-    def capture(self, pause: float) -> tuple[list[dict], bytes, str, float]:
+    def capture(
+        self, pause: float, *, framed_flv: bool = False
+    ) -> tuple[list[dict], bytes, str, float]:
         """Delay only our isolated peer, leaving the native callback path intact."""
         with tempfile.TemporaryDirectory(prefix="run-", dir=self.folder) as name:
             folder = Path(name)
@@ -134,7 +148,14 @@ class IpcBackpressureTests(unittest.TestCase):
                 listener.settimeout(5)
                 with (folder / "native.log").open("w+") as log:
                     process = subprocess.Popen(  # noqa: S603 - exact hosted-CI native fixture
-                        [self.binary, str(path), str(self.fixture), "video_only_burst"],
+                        [
+                            self.binary,
+                            str(path),
+                            str(self.fixture),
+                            "flv_video_only_burst"
+                            if framed_flv
+                            else "video_only_burst",
+                        ],
                         stdout=log,
                         stderr=subprocess.STDOUT,
                     )
@@ -146,8 +167,13 @@ class IpcBackpressureTests(unittest.TestCase):
                         with peer:
                             peer.settimeout(6)
                             while packet := peer.recv(65536):
-                                self.record(packet, events, chunks)
-                                if packet[:1] == b"T" and started is None:
+                                self.record(
+                                    packet, events, chunks, framed_flv=framed_flv
+                                )
+                                if (
+                                    packet[:1] == (b"F" if framed_flv else b"T")
+                                    and started is None
+                                ):
                                     started = time.monotonic()
                                     if pause:
                                         time.sleep(pause)
@@ -166,14 +192,19 @@ class IpcBackpressureTests(unittest.TestCase):
                             process.wait(timeout=5)
 
     def assert_complete(
-        self, events: list[dict], transport: bytes, diagnostics: str
+        self,
+        events: list[dict],
+        transport: bytes,
+        diagnostics: str,
+        *,
+        framed_flv: bool = False,
     ) -> None:
         """Require all decoded frames with their original pixels and one session."""
         starts = [event for event in events if event["event"] == "start"]
         self.assertEqual(len(starts), 1, (events, diagnostics))
         self.assertEqual(len([event for event in events if event["event"] == "end"]), 1)
         with tempfile.TemporaryDirectory(prefix="decode-", dir=self.folder) as name:
-            source = Path(name) / "actual.ts"
+            source = Path(name) / ("actual.flv" if framed_flv else "actual.ts")
             source.write_bytes(transport)
             self.assertEqual(frame_hashes(source), self.expected_frames, diagnostics)
         self.assertNotIn("stage=kodi_media_failure", diagnostics)
@@ -187,6 +218,13 @@ class IpcBackpressureTests(unittest.TestCase):
         """Preserve every TS fragment across a short IPC scheduling gap."""
         events, transport, diagnostics, _elapsed = self.capture(0.2)
         self.assert_complete(events, transport, diagnostics)
+        self.assertIn("stage=kodi_ipc_backpressure", diagnostics)
+
+    def test_framed_full_hd_preserves_all_pictures_across_ipc_fragments(self) -> None:
+        """A real FLV tag larger than one datagram survives a brief peer pause."""
+        events, transport, diagnostics, _elapsed = self.capture(0.2, framed_flv=True)
+        self.assert_complete(events, transport, diagnostics, framed_flv=True)
+        self.assertTrue(transport.startswith(b"FLV\x01"))
         self.assertIn("stage=kodi_ipc_backpressure", diagnostics)
 
     def test_unresponsive_peer_has_a_finite_transport_deadline(self) -> None:

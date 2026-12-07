@@ -40,8 +40,9 @@ class MirrorTimestampTests(unittest.TestCase):
             "decoding_after_native_eof": True,
             "source_remote_pts_ns": [ANCHOR, ANCHOR + GAP_NS],
             "source_timestamp_gap_ns": GAP_NS,
+            "transport_container": "flv",
             "encoder_input_fps": NOMINAL_FPS,
-            # native_fixture's video_only mode delivers callbacks 3 ms apart.
+            # native_fixture's flv_video_only mode delivers callbacks 3 ms apart.
             # Sender timestamps, rather than callback wall arrival, are the oracle.
             "fixture_wall_inter_event_delay_us": 3000,
         }
@@ -135,14 +136,14 @@ class MirrorTimestampTests(unittest.TestCase):
                 events.append(json.loads(packet[1:]))
                 self.assertLessEqual(len(events), 16)
                 continue
-            self.assertEqual(packet[:1], b"T")
-            self.assertGreaterEqual(len(packet), 197)
+            self.assertEqual(packet[:1], b"F")
+            self.assertGreater(len(packet), 9)
             self.assertLessEqual(len(packet), 60169)
-            self.assertEqual((len(packet) - 9) % 188, 0)
             starts = [event for event in events if event["event"] == "start"]
             self.assertEqual(
                 len(starts), 1, "Transport must belong to one started session"
             )
+            self.assertEqual(starts[0].get("container"), "flv")
             self.assertEqual(packet[1:9].hex(), starts[0]["session"])
             chunks.append(packet[9:])
             total += len(packet) - 9
@@ -166,7 +167,7 @@ class MirrorTimestampTests(unittest.TestCase):
                     os.environ["UXPLAY_FIXTURE_BIN"],
                     str(socket_path),
                     str(fixture),
-                    "video_only",
+                    "flv_video_only",
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -185,7 +186,7 @@ class MirrorTimestampTests(unittest.TestCase):
                 log.seek(0)
                 self.record["driver_log"] = log.read(8000)
         self.record["native_event_types"] = [event["event"] for event in events]
-        target = self.folder / "actual.ts"
+        target = self.folder / "actual.flv"
         target.write_bytes(transport)
         self.record["transport_bytes"] = len(transport)
         self.record["transport_sha256"] = hashlib.sha256(transport).hexdigest()
@@ -283,7 +284,7 @@ class MirrorTimestampTests(unittest.TestCase):
         self.assertEqual(events[-1], ends[0])
         self.assertEqual(starts[0]["session"], ends[0]["session"])
         self.record["native_clean_eof"] = True
-        actual = self.probe(transport, "mpegts")
+        actual = self.probe(transport, "flv")
         self.record["actual_probe"] = actual
         self.assertEqual(
             [stream["codec_name"] for stream in actual["streams"]], ["h264"]
@@ -292,7 +293,7 @@ class MirrorTimestampTests(unittest.TestCase):
         self.assertEqual(
             len(frames), 2, "Metadata insertion must not add or discard pictures"
         )
-        hashes = self.decoded_hashes(transport, "mpegts")
+        hashes = self.decoded_hashes(transport, "flv")
         self.record["output_frame_sha256"] = hashes
         self.assertEqual(
             hashes, original_hashes, "Native mux changed or reordered source pictures"

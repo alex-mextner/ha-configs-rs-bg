@@ -21,10 +21,15 @@ import unittest
 import urllib.parse
 import urllib.request
 import uuid
+from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from test_mux_callbacks import checked, make_fixture
 from test_relay_native import PlaybackServer
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,7 +41,9 @@ def free_port() -> int:
         return int(probe.getsockname()[1])
 
 
-def make_uri_fixture(folder: Path, duration: int = 3) -> Path:
+def make_uri_fixture(
+    folder: Path, duration: int = 3, *, negative_cts: bool = False
+) -> Path:
     """Encode original H264 with real B-frames and an audible AAC tone."""
     source = folder / "source.mp4"
     checked(
@@ -72,10 +79,12 @@ def make_uri_fixture(folder: Path, duration: int = 3) -> Path:
             "-b:a",
             "128k",
             "-movflags",
-            "+faststart",
+            "+faststart+negative_cts_offsets" if negative_cts else "+faststart",
             str(source),
         ]
     )
+    if negative_cts:
+        return source
     checked(
         [
             "ffmpeg",
@@ -100,6 +109,83 @@ def make_uri_fixture(folder: Path, duration: int = 3) -> Path:
         'CODECS="avc1.64000c,mp4a.40.2"\nvideo.m3u8\n'
     )
     return source
+
+
+def mp4_boxes(data: bytes, start: int, end: int) -> Iterator[tuple[bytes, int, int]]:
+    """Read complete boxes only from our bounded generated timing fixture."""
+    position = start
+    while position + 8 <= end:
+        size = int.from_bytes(data[position : position + 4], "big")
+        kind = data[position + 4 : position + 8]
+        header = 8
+        if size == 1:
+            size = int.from_bytes(data[position + 8 : position + 16], "big")
+            header = 16
+        elif size == 0:
+            size = end - position
+        if size < header or position + size > end:
+            message = "Generated timing fixture has an incomplete MP4 box"
+            raise AssertionError(message)
+        stop = position + size
+        yield kind, position + header, stop
+        position = stop
+
+
+def ctts_offsets(data: bytes, body: int, stop: int) -> list[int]:
+    """Read signed offsets from one version1 CTTS table."""
+    if stop < body + 8 or data[body] != 1:
+        return []
+    entries = int.from_bytes(data[body + 4 : body + 8], "big")
+    if 8 + entries * 8 != stop - body:
+        message = "Generated CTTS table does not match its declared size"
+        raise AssertionError(message)
+    return [
+        int.from_bytes(data[index + 4 : index + 8], "big", signed=True)
+        for index in range(body + 8, stop, 8)
+    ]
+
+
+def signed_composition_offsets(source: Path) -> list[int]:
+    """Read version1 CTTS entries from our bounded generated MP4 source."""
+    data = source.read_bytes()
+    if len(data) > 4 * 1024 * 1024:
+        message = "Generated timing fixture exceeds its bound"
+        raise AssertionError(message)
+    offsets: list[int] = []
+    containers = {b"moov", b"trak", b"mdia", b"minf", b"stbl"}
+    pending = [(0, len(data))]
+    while pending:
+        start, end = pending.pop()
+        for kind, body, stop in mp4_boxes(data, start, end):
+            if kind in containers:
+                pending.append((body, stop))
+            elif kind == b"ctts":
+                offsets.extend(ctts_offsets(data, body, stop))
+    return offsets
+
+
+def video_timing(source: Path, *, packets: bool = False) -> dict:
+    """Read actual per-picture PTS or encoded packet clocks from a finite fixture."""
+    return json.loads(
+        checked(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_packets" if packets else "-show_frames",
+                "-show_streams",
+                "-show_entries",
+                "stream=time_base:packet=pts,dts"
+                if packets
+                else "stream=time_base:frame=pts,pict_type",
+                "-of",
+                "json",
+                str(source),
+            ]
+        )
+    )
 
 
 def video_hashes(source: Path) -> list[bytes]:
@@ -194,6 +280,8 @@ class Capture:
 class DelayedPlaybackServer(PlaybackServer):
     """Delay the first HTTP subscriber without opening an immediate reference."""
 
+    expected_container = "flv"
+
     def __init__(self) -> None:
         super().__init__()
         self.release = threading.Event()
@@ -208,6 +296,11 @@ class DelayedPlaybackServer(PlaybackServer):
                 message = "Fixture never released its delayed subscriber"
                 raise TimeoutError(message)
             with urllib.request.urlopen(url, timeout=10) as response:  # noqa: S310 - validated loopback capability
+                if response.headers.get_content_type() != "video/x-flv":
+                    capture.error = ValueError(
+                        "Native FLV session returned a different content type"
+                    )
+                    return
                 capture.data = response.read(4 * 1024 * 1024)
         except (OSError, ValueError) as error:
             capture.error = error
@@ -368,6 +461,9 @@ class HlsHarness(unittest.TestCase):
             starts = [a for a in self.host.actions if a["operation"] == "start"]
             if len(starts) > index:
                 url = str(starts[index]["url"])
+                self.assertRegex(
+                    url, r"\Ahttp://127\.0\.0\.1:[0-9]+/airplay/[0-9a-f]{16}\.flv\Z"
+                )
                 if url in self.host.captures:
                     return url, self.host.captures[url]
             time.sleep(0.03)
@@ -380,7 +476,8 @@ class HlsHarness(unittest.TestCase):
         """Require every decoded frame and a complete audible AAC timeline."""
         self.assertTrue(capture.done.wait(10), self.log_path.read_text())
         self.assertIsNone(capture.error, self.log_path.read_text())
-        output = self.folder / ("captured-" + uuid.uuid4().hex + ".ts")
+        self.assertTrue(capture.data.startswith(b"FLV\x01"), "Missing FLV file header")
+        output = self.folder / ("captured-" + uuid.uuid4().hex + ".flv")
         output.write_bytes(capture.data)
         self.assertEqual(video_hashes(output), video_hashes(source))
         streams = json.loads(
@@ -469,6 +566,85 @@ class HlsNativeTests(HlsHarness):
         self.host.release.set()
         self.assert_complete(capture, leading)
 
+    def test_framed_uri_preserves_reordered_picture_pts(self) -> None:
+        """Preserve the original B pictures and presentation times through real URI playback."""
+        record: dict[str, object] = {
+            "schema": 1,
+            "scenario": "framed_uri_negative_cts",
+            "transport_container": "flv",
+            "passed": False,
+            "live_first_frame_evidence": False,
+            "allowed_rounding_seconds": "1/1000",
+        }
+
+        def persist() -> None:
+            path = Path(os.environ["UXPLAY_OUTPUT"]) / "hls-timestamps-proof.json"
+            path.write_text(json.dumps(record, indent=2) + "\n")
+            path.chmod(0o600)
+
+        self.addCleanup(persist)
+        # FFmpeg's documented negative_cts_offsets writes version1 CTTS, allowing
+        # valid B-picture composition offsets below zero without changing pixels.
+        # https://ffmpeg.org/ffmpeg-formats.html
+        source = make_uri_fixture(self.folder, negative_cts=True)
+        original = video_timing(source)
+        source_packets = video_timing(source, packets=True)
+        record.update(source_frames=original, source_packets=source_packets)
+        # FFmpeg MOV demux rebases DTS by dts_shift for signed CTTS entries;
+        # source container entries establish this case before that normalization.
+        offsets = signed_composition_offsets(source)
+        record["source_signed_ctts_offsets"] = offsets
+        self.assertTrue(offsets, "The source needs a version1 CTTS table")
+        self.assertLess(
+            min(offsets), 0, "The source must contain a negative composition offset"
+        )
+        self.assertIn("B", [frame["pict_type"] for frame in original["frames"]])
+        self.play(source.name)
+        _, capture = self.capture()
+        self.host.release.set()
+        self.assertTrue(capture.done.wait(10), self.log_path.read_text())
+        self.assertIsNone(capture.error, self.log_path.read_text())
+        self.assertTrue(capture.data.startswith(b"FLV\x01"))
+        output = self.folder / "reordered.flv"
+        output.write_bytes(capture.data)
+        expected_hashes, actual_hashes = video_hashes(source), video_hashes(output)
+        record.update(
+            source_frame_hashes=[value.decode() for value in expected_hashes],
+            output_frame_hashes=[value.decode() for value in actual_hashes],
+        )
+        self.assertEqual(
+            actual_hashes,
+            expected_hashes,
+            "FLV changed or reordered the source pictures",
+        )
+        actual = video_timing(output)
+        record["output_frames"] = actual
+        self.assertEqual(len(actual["frames"]), len(original["frames"]))
+        for probe in (original, actual):
+            self.assertTrue(
+                all(type(frame.get("pts")) is int for frame in probe["frames"]),
+                "Every real picture needs an actual PTS",
+            )
+        source_base = Fraction(original["streams"][0]["time_base"])
+        output_base = Fraction(actual["streams"][0]["time_base"])
+        expected = [frame["pts"] * source_base for frame in original["frames"]]
+        observed = [frame["pts"] * output_base for frame in actual["frames"]]
+        offset = observed[0] - expected[0]
+        errors = [
+            abs(after - before - offset)
+            for before, after in zip(expected, observed, strict=True)
+        ]
+        record.update(
+            common_timestamp_offset_seconds=str(offset),
+            max_picture_pts_error_seconds=str(max(errors)),
+        )
+        self.assertLessEqual(
+            max(errors),
+            Fraction(1, 1000),
+            "Presentation times changed beyond FLV's 1 ms timestamp precision",
+        )
+        record["passed"] = True
+
     def test_rate_seek_and_stop_route_to_current_uri_nonce(self) -> None:
         """Controls freeze the source and a seek creates a fresh decodable URL."""
         source = make_uri_fixture(self.folder, duration=6)
@@ -493,7 +669,7 @@ class HlsNativeTests(HlsHarness):
         self.host.release.set()
         self.assertTrue(capture.done.wait(8), self.log_path.read_text())
         self.assertIsNone(capture.error)
-        output = self.folder / "seek.ts"
+        output = self.folder / "seek.flv"
         output.write_bytes(capture.data)
         self.assertEqual(video_hashes(output), video_hashes(source)[90:])
         self.host.release.clear()
@@ -530,7 +706,7 @@ class HlsNativeTests(HlsHarness):
                         os.environ["UXPLAY_FIXTURE_BIN"],
                         str(socket_path),
                         str(mirror),
-                        "hls_handover",
+                        "flv_hls_handover",
                         uri,
                     ],
                     stdout=log,
@@ -561,14 +737,14 @@ class HlsNativeTests(HlsHarness):
         )
         terminal = [e for e in events if e.get("session") == session]
         self.assertGreaterEqual(terminal[-1]["_at"] - terminal[-2]["_at"], 0.15)
-        output = self.folder / "handover.ts"
+        output = self.folder / "handover.flv"
         output.write_bytes(b"".join(chunks[session]))
         self.assertEqual(video_hashes(output), video_hashes(source))
 
     def collect_handover(
         self, connection: socket.socket
     ) -> tuple[list[dict], dict[str, list[bytes]]]:
-        """Retain exact datagrams and acknowledge only actual URI TS delivery."""
+        """Retain exact framed datagrams and acknowledge actual URI delivery."""
         events: list[dict] = []
         chunks: dict[str, list[bytes]] = {}
         awaiting: set[str] = set()
@@ -578,11 +754,14 @@ class HlsNativeTests(HlsHarness):
                 event["_at"] = time.monotonic()
                 events.append(event)
                 if event["event"] == "start":
+                    self.assertEqual(event.get("container"), "flv")
                     chunks[event["session"]] = []
                     if event.get("await_subscriber"):
                         awaiting.add(event["session"])
             else:
-                self.assertEqual(packet[:1], b"T")
+                self.assertEqual(packet[:1], b"F")
+                self.assertGreater(len(packet), 9)
+                self.assertLessEqual(len(packet), 60169)
                 session = packet[1:9].hex()
                 chunks[session].append(packet[9:])
                 if session in awaiting:

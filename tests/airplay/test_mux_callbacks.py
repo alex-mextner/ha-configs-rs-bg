@@ -340,26 +340,33 @@ class CallbackMediaTests(unittest.TestCase):
     """Verify the real callbacks rather than an imitation of the relay."""
 
     def record_packet(self, packet: bytes, events: list, chunks: list) -> None:
-        """Validate the typed native protocol before accepting any TS data."""
+        """Validate the typed native protocol before accepting transport data."""
         if packet[:1] == b"J":
             events.append(json.loads(packet[1:]))
-        elif packet[:1] == b"T":
+            return
+        self.assertEqual(packet[:1], b"F" if self.framed_flv else b"T")
+        self.assertGreater(len(packet), 9)
+        self.assertLessEqual(len(packet), 60169)
+        if not self.framed_flv:
             self.assertGreaterEqual(len(packet), 197)
-            self.assertLessEqual(len(packet), 60169)
             self.assertEqual((len(packet) - 9) % 188, 0)
-            starts = [event for event in events if event["event"] == "start"]
-            self.assertTrue(starts, "TS arrived before its typed START")
-            self.assertEqual(packet[1:9].hex(), starts[-1]["session"])
+        starts = [event for event in events if event["event"] == "start"]
+        self.assertTrue(starts, "Transport arrived before its typed START")
+        self.assertEqual(packet[1:9].hex(), starts[-1]["session"])
+        if self.framed_flv:
+            self.assertEqual(starts[-1].get("container"), "flv")
+        else:
             self.assertTrue(
                 all(packet[offset] == 0x47 for offset in range(9, len(packet), 188))
             )
-            chunks.append(packet[9:])
-            self.session_chunks.setdefault(packet[1:9].hex(), []).append(packet[9:])
-        else:
-            self.fail("Unrecognized private output packet")
+        chunks.append(packet[9:])
+        self.session_chunks.setdefault(packet[1:9].hex(), []).append(packet[9:])
 
-    def capture(self, mode: str) -> tuple[list[dict[str, object]], bytes]:
+    def capture(
+        self, mode: str, *, framed_flv: bool = False
+    ) -> tuple[list[dict[str, object]], bytes]:
         """Collect bounded typed output from the compiled callback driver."""
+        self.framed_flv = framed_flv
         self.session_chunks: dict[str, list[bytes]] = {}
         with tempfile.TemporaryDirectory(prefix="uxplay-codec-") as folder_name:
             folder = Path(folder_name)
@@ -376,7 +383,7 @@ class CallbackMediaTests(unittest.TestCase):
                             os.environ["UXPLAY_FIXTURE_BIN"],
                             str(path),
                             str(fixture),
-                            mode,
+                            "flv_" + mode if framed_flv else mode,
                         ],
                         stdout=log,
                         stderr=subprocess.STDOUT,
@@ -405,7 +412,7 @@ class CallbackMediaTests(unittest.TestCase):
     def probe_transport(self, transport: bytes) -> dict[str, dict]:
         """Decode the exact native output with an independent demuxer."""
         with tempfile.TemporaryDirectory(prefix="uxplay-recovery-") as name:
-            source = Path(name) / "actual.ts"
+            source = Path(name) / ("actual.flv" if self.framed_flv else "actual.ts")
             source.write_bytes(transport)
             result = json.loads(
                 checked(
@@ -430,9 +437,11 @@ class CallbackMediaTests(unittest.TestCase):
         streams = self.probe_transport(transport)
         self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
 
-    def assert_late_audio(self, mode: str) -> None:
+    def assert_late_audio(
+        self, mode: str, *, framed_flv: bool = False
+    ) -> dict[str, dict]:
         """Late audio negotiation must preserve the established video timeline."""
-        events, transport = self.capture(mode)
+        events, transport = self.capture(mode, framed_flv=framed_flv)
         self.assertEqual(len([e for e in events if e["event"] == "start"]), 1, events)
         streams = self.probe_transport(transport)
         self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
@@ -441,6 +450,7 @@ class CallbackMediaTests(unittest.TestCase):
             streams["video"]["start_time"]
         )
         self.assertAlmostEqual(difference, 0.35, delta=0.12)
+        return streams
 
     def test_late_lc_audio_does_not_destroy_the_only_video_keyframe(self) -> None:
         """An initially silent mirror may announce AAC-LC after its first GOP begins."""
@@ -449,6 +459,18 @@ class CallbackMediaTests(unittest.TestCase):
     def test_late_eld_audio_does_not_destroy_the_only_video_keyframe(self) -> None:
         """The same late format boundary must work for real 480-sample AAC-ELD."""
         self.assert_late_audio("late_eld")
+
+    def test_framed_late_lc_audio_preserves_the_single_gop(self) -> None:
+        """FLV admits real late AAC-LC without losing any original video frame."""
+        streams = self.assert_late_audio("late_audio", framed_flv=True)
+        self.assertEqual(int(streams["video"]["nb_read_frames"]), 60)
+        self.assertEqual(streams["audio"]["codec_name"], "aac")
+
+    def test_framed_late_eld_audio_preserves_the_single_gop(self) -> None:
+        """FLV carries decoded/re-encoded late AAC-ELD and the complete first GOP."""
+        streams = self.assert_late_audio("late_eld", framed_flv=True)
+        self.assertEqual(int(streams["video"]["nb_read_frames"]), 60)
+        self.assertEqual(streams["audio"]["codec_name"], "aac")
 
     def test_next_sender_can_negotiate_a_different_late_audio_format(self) -> None:
         """Retired LC setup must not destroy the next sender's only IDR on ELD setup."""

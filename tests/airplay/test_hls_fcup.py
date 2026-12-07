@@ -327,7 +327,7 @@ class FcupNativeTests(HlsHarness):
         self.host.release.set()
         self.assertTrue(capture.done.wait(10), self.log_path.read_text())
         self.assertIsNone(capture.error, self.log_path.read_text())
-        output = self.folder / "cached-resume.ts"
+        output = self.folder / "cached-resume.flv"
         output.write_bytes(capture.data)
         self.assertEqual(video_hashes(output), video_hashes(self.source)[30:])
         self.assertEqual(
