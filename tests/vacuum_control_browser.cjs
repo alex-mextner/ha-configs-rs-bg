@@ -115,6 +115,20 @@ async function verifyLayout() {
   log(evidence.checks.at(-1));
 }
 
+async function verifyAccessibleRoomActivation() {
+  const room = page.getByRole("button", { name: "Добавить Кухня в план", exact: true });
+  await room.dispatchEvent("click", { detail: 0 });
+  assert.deepEqual(await draftIds(), [1]);
+  await page.getByRole("button", { name: "Очистить", exact: true }).click();
+  for (const key of ["Enter", "Space"]) {
+    await room.press(key);
+    assert.deepEqual(await draftIds(), [1], key + " must add one room");
+    await page.getByRole("button", { name: "Очистить", exact: true }).click();
+  }
+  evidence.checks.push("Assistive synthesized click and Enter/Space activate each room exactly once");
+  log(evidence.checks.at(-1));
+}
+
 async function verifyPinch(cdp) {
   const map = await page.locator("#map-svg").boundingBox();
   const center = { x: map.x + map.width / 2, y: map.y + map.height / 2 };
@@ -263,6 +277,7 @@ async function main() {
   await verifyLayout();
   await screenshot("mobile-empty-plan.png");
   const cdp = await context.newCDPSession(page);
+  await verifyAccessibleRoomActivation();
   await verifyPinch(cdp);
   await verifyOrder(cdp);
   await verifySuctionFallback();

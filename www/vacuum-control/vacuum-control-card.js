@@ -414,6 +414,10 @@ export class VacuumControlCard extends HTMLElement {
       });
       const title = svgNode("title"); title.textContent = catalog.get(id).name;
       path.append(title);
+      path.addEventListener("click", (event) => {
+        // Pointer gestures already commit on release; assistive activation has no pointer sequence.
+        if (event.detail === 0) this._addRoom(id);
+      });
       path.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault(); this._addRoom(id);

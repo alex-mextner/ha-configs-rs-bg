@@ -631,3 +631,22 @@ test("lost suction capabilities fall back to current power without blocking eith
     assert.equal(card._els.suction.value, "");
   });
 });
+
+test("assistive room clicks add once while pointer follow-up clicks are ignored", () => {
+  withDocument(() => {
+    const card = controller(); card._draft = [];
+    card._geometry = geometry; card._applyView = () => {};
+    card._renderMap();
+    const room = card._els["room-layer"].children.find((path) => path.attributes["data-room-id"] === "1");
+    assert.equal(typeof room.listeners.click, "function");
+    room.listeners.click({ detail: 0 });
+    assert.deepEqual(card._draft.map((entry) => entry.task.segments), [[1]]);
+    room.listeners.click({ detail: 1 });
+    assert.equal(card._draft.length, 1);
+    room.listeners.keydown({ key: "Enter", preventDefault() {} });
+    assert.equal(card._draft.length, 2);
+    card._busy = true;
+    room.listeners.click({ detail: 0 });
+    assert.equal(card._draft.length, 2);
+  });
+});
