@@ -765,3 +765,34 @@ test("an unbound card never issues a global cancellation", async () => {
   assert.deepEqual(calls, []);
   assert.equal(card._busy, false);
 });
+
+
+test("a later robot in a serial queue waits until the authoritative owner advances to it", () => {
+  withDocument(() => {
+    const second = { ...robot, entity_id: "vacuum.second", name: "Второй" };
+    const taskA = { robot_entity_id: robot.entity_id, target_type: "all", cleaning_mode: "vacuum_only", label: "Комната A" };
+    const taskB = { ...taskA, robot_entity_id: second.entity_id, label: "Комната B" };
+    const sensor = { attributes: {
+      queue: [taskA, taskB], queue_robot_entity_id: robot.entity_id,
+      queue_status: "running", queue_message: "Уборка выполняется",
+    } };
+    const cards = [robot, second].map((owner) => {
+      const card = controller();
+      card._robots = [robot, second]; card._selected = owner.entity_id; card._sensor = sensor;
+      for (const id of ["active-section", "cancel-note", "queue-state", "active"]) card._els[id] = element();
+      card._updateActiveQueue();
+      return card;
+    });
+    assert.equal(cards[0]._els["queue-state"].textContent, "Уборка выполняется");
+    assert.equal(cards[1]._els["queue-state"].textContent, "Ожидает своей очереди");
+    assert.deepEqual(cards[1]._els.active.children.map((item) => item.textContent), ["Комната B · Сухая уборка"]);
+    assert.equal(cards[1]._els.cancel.hidden, false);
+    sensor.attributes.queue = [taskB];
+    sensor.attributes.queue_robot_entity_id = second.entity_id;
+    // B's own task list stays identical; its status still must change on handoff.
+    cards[1]._updateActiveQueue(); cards[0]._updateActiveQueue();
+    assert.equal(cards[1]._els["queue-state"].textContent, "Уборка выполняется");
+    assert.equal(cards[1]._els["active-section"].hidden, false);
+    assert.equal(cards[0]._els["active-section"].hidden, true);
+  });
+});

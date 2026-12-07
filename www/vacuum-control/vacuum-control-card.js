@@ -795,7 +795,9 @@ export class VacuumControlCard extends HTMLElement {
     this._els["active-section"].hidden = !tasks.length && !ownsResult;
     this._els.cancel.hidden = !canCancel;
     this._els["cancel-note"].hidden = !canCancel;
-    this._els["queue-state"].textContent = attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
+    const waiting = canCancel && this._lastQueueRobot !== this._selected;
+    this._els["queue-state"].textContent = waiting ? "Ожидает своей очереди" :
+      attrs.queue_message || QUEUE_STATES[status] || "Текущий план";
     const signature = JSON.stringify(tasks);
     if (signature === this._queueSignature) return;
     this._queueSignature = signature;
