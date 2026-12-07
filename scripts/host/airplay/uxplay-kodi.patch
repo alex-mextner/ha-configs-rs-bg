@@ -274,7 +274,7 @@
 +        h265_support = false;
 +        render_coverart = false;
 +        nohold = false;
-+        if (kodi_renderer_init(kodi_socket.c_str()) != 0) {
++        if (kodi_renderer_init(kodi_socket.c_str(), true) != 0) {
 +            fprintf(stderr, "Unable to open private Kodi receiver transport\n");
 +            exit(1);
 +        }

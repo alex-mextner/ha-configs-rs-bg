@@ -13,6 +13,7 @@
 #include <sys/eventfd.h>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -40,6 +41,11 @@ std::mutex state_lock;
 std::mutex transport_lock;
 int transport_fd = -1;
 
+struct FlvStamp {
+    gint64 pts_ms, dts_ms;
+    size_t bytes;
+};
+
 struct Output {
     uint64_t session = 0;
     std::atomic<unsigned char> audio_ct {0};
@@ -51,7 +57,13 @@ struct Output {
     std::atomic<bool> started {false}, ended {false}, end_sent {false};
     std::atomic<bool> cancelled {false}, eos {false}, ready {false};
     std::atomic<bool> priming {false}, skip_preroll {false}, subscribed {false};
-    bool hls = false;
+    bool hls = false, flv = false;
+    std::atomic<bool> bootstrap_ready {false};
+    std::mutex flv_lock;
+    std::deque<FlvStamp> flv_video, flv_audio;
+    bool flv_header = false, flv_origin_set = false;
+    gint64 flv_origin_ms = 0;
+    guint32 flv_last_dts = 0;
     int wake_fd = -1;
     GstElement *pipeline = nullptr;  // borrowed until streaming threads stop
     GstElement *mux = nullptr;
@@ -81,6 +93,7 @@ struct Media {
 };
 
 Media media;
+bool use_framed_flv = false;
 bool video_allowed = false;
 bool waiting_keyframe = true;
 bool paused = false;
@@ -215,10 +228,10 @@ bool send_event(Output *out, const char *event) {
     if (strcmp(event, "start") == 0) {
         length = snprintf(message, sizeof(message),
             "J{\"event\":\"start\",\"protocol\":1,\"session\":\"%016llx\","
-            "\"video_codec\":\"h264\",\"audio_codec\":\"%s\",\"audio_input_ct\":%u,\"await_subscriber\":%s}",
+            "\"video_codec\":\"h264\",\"audio_codec\":\"%s\",\"audio_input_ct\":%u,\"await_subscriber\":%s%s}",
             static_cast<unsigned long long>(out->session),
             out->audio_ct.load() ? "aac" : "none", static_cast<unsigned>(out->audio_ct.load()),
-            out->hls ? "true" : "false");
+            out->hls ? "true" : "false", out->flv ? ",\"container\":\"flv\"" : "");
     } else {
         length = snprintf(message, sizeof(message),
             "J{\"event\":\"%s\",\"protocol\":1,\"session\":\"%016llx\"}",
@@ -330,13 +343,13 @@ bool send_ts(Output *out, const unsigned char *data, size_t size) {
     const auto deadline = std::chrono::steady_clock::now() +
         std::chrono::milliseconds(KODI_IPC_WRITE_TIMEOUT_MS);
     std::vector<unsigned char> packet(9 + std::min(size, KODI_MAX_TS_PAYLOAD));
-    packet[0] = 'T';
+    packet[0] = out->flv ? 'F' : 'T';
     for (size_t i = 0; i < 8; ++i)
         packet[1 + i] = static_cast<unsigned char>(out->session >> (56 - 8 * i));
     for (size_t offset = 0; offset < size; offset += KODI_MAX_TS_PAYLOAD) {
         const size_t count = std::min(size - offset, KODI_MAX_TS_PAYLOAD);
         memcpy(packet.data() + 9, data + offset, count);
-        const bool sent = send_packet_until(out, "ts", packet.data(), count + 9, deadline);
+        const bool sent = send_packet_until(out, out->flv ? "flv" : "ts", packet.data(), count + 9, deadline);
         if (!sent) return false;
     }
     return true;
@@ -375,8 +388,146 @@ bool output_ts(Output *out, const unsigned char *data, size_t size, bool preroll
     if (!size || !out->keyframe) return true;
     if (!begin_output(out)) return false;
     if (!send_ts(out, data, size)) return false;
+    if (!out->bootstrap_ready.exchange(true) && out->hls) wake_output(out);
     // Admit first TS before applying controls to that session.
     return !initial || !out->hls || !out->paused || send_event(out, "pause");
+}
+
+
+unsigned flv_u24(const unsigned char *data) {
+    return (static_cast<unsigned>(data[0]) << 16) |
+           (static_cast<unsigned>(data[1]) << 8) | data[2];
+}
+
+guint32 flv_u32(const unsigned char *data) {
+    return (static_cast<guint32>(data[0]) << 24) |
+           (static_cast<guint32>(data[1]) << 16) |
+           (static_cast<guint32>(data[2]) << 8) | data[3];
+}
+
+void flv_put_time(unsigned char *data, guint32 timestamp) {
+    data[4] = static_cast<unsigned char>(timestamp >> 16);
+    data[5] = static_cast<unsigned char>(timestamp >> 8);
+    data[6] = static_cast<unsigned char>(timestamp);
+    data[7] = static_cast<unsigned char>(timestamp >> 24);
+}
+
+bool flv_media_stamp(Output *out, std::vector<unsigned char> *tag, bool video) {
+    std::lock_guard<std::mutex> guard(out->flv_lock);
+    auto &pending = video ? out->flv_video : out->flv_audio;
+    const size_t framing = video ? 20 : 17;
+    if (pending.empty() || pending.front().bytes != tag->size() - framing)
+        return false;
+    const FlvStamp stamp = pending.front();
+    if (!out->flv_origin_set) {
+        out->flv_origin_ms = stamp.dts_ms;
+        for (const auto *queue : {&out->flv_video, &out->flv_audio})
+            if (!queue->empty())
+                out->flv_origin_ms = std::min(out->flv_origin_ms, queue->front().dts_ms);
+        out->flv_origin_set = true;
+    }
+    const gint64 dts = stamp.dts_ms - out->flv_origin_ms;
+    const gint64 cts = stamp.pts_ms - stamp.dts_ms;
+    if (dts < 0 || dts > G_MAXUINT32 ||
+            (video && (cts < -8388608 || cts > 8388607)))
+        return false;
+    flv_put_time(tag->data(), static_cast<guint32>(dts));
+    if (video) {
+        // FLV CompositionTime is signed24. Stock flvmux clamps negative
+        // offsets; retain the exact input association and restore that field.
+        const guint32 encoded = static_cast<guint32>(static_cast<gint32>(cts));
+        (*tag)[13] = static_cast<unsigned char>(encoded >> 16);
+        (*tag)[14] = static_cast<unsigned char>(encoded >> 8);
+        (*tag)[15] = static_cast<unsigned char>(encoded);
+    }
+    out->flv_last_dts = static_cast<guint32>(dts);
+    pending.pop_front();
+    return true;
+}
+
+bool flv_file_header(Output *out, const unsigned char *data, size_t size) {
+    if (size != 13 || memcmp(data, "FLV", 3) || data[3] != 1 ||
+            (data[4] & ~5) || flv_u32(data + 5) != 9 || flv_u32(data + 9))
+        return false;
+    out->flv_header = true;
+    return true;
+}
+
+bool flv_tag_envelope(const unsigned char *data, size_t size) {
+    if (size < 15 || size > KODI_MAX_INPUT_BYTES + 20) return false;
+    return flv_u24(data + 1) == size - 15 && !flv_u24(data + 8) &&
+        flv_u32(data + size - 4) == size - 4;
+}
+
+bool flv_tag_codec(const unsigned char *data, size_t size) {
+    switch (data[0]) {
+    case 9:
+        return size >= 20 && (data[11] & 15) == 7 && data[12] <= 2;
+    case 8:
+        return size >= 17 && (data[11] >> 4) == 10 && data[12] <= 1;
+    case 18:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool flv_is_media(const unsigned char *data) {
+    return (data[0] == 9 || data[0] == 8) && data[12] == 1;
+}
+
+bool flv_tag(Output *out, const unsigned char *data, size_t size,
+             std::vector<unsigned char> *corrected, bool *keyframe) {
+    *keyframe = false;
+    if (!out->flv_header) return flv_file_header(out, data, size);
+    if (!flv_tag_envelope(data, size) || !flv_tag_codec(data, size)) return false;
+    corrected->assign(data, data + size);
+    if (flv_is_media(data)) {
+        const bool video = data[0] == 9;
+        if (!flv_media_stamp(out, corrected, video)) return false;
+        *keyframe = video && (data[11] >> 4) == 1 && out->keyframe;
+    } else {
+        // Codec and metadata tags carry no original access unit timestamp.
+        flv_put_time(corrected->data(), out->flv_last_dts);
+    }
+    return true;
+}
+
+bool flv_bootstrap(Output *out, bool keyframe) {
+    if (!keyframe || out->bootstrap_ready.exchange(true)) return true;
+    if (!out->hls) return true;
+    wake_output(out);
+    // The receiver admits only a complete config plus real IDR, not headers.
+    return !out->paused || send_event(out, "pause");
+}
+
+bool flv_discard_paused(Output *out, bool preroll,
+                        const std::vector<unsigned char> &corrected) {
+    return !out->hls && out->paused && !preroll && !corrected.empty() &&
+        flv_is_media(corrected.data());
+}
+
+bool output_flv(Output *out, const unsigned char *data, size_t size, bool preroll) {
+    std::lock_guard<std::mutex> guard(transport_lock);
+    if (out->cancelled || out->ended || out->failed) return true;
+    std::vector<unsigned char> corrected;
+    bool keyframe = false;
+    if (!flv_tag(out, data, size, &corrected, &keyframe)) {
+        g_printerr("stage=kodi_media_failure reason=flv_tag_timestamp_contract\n");
+        return false;
+    }
+    // Consume timestamp associations for already queued media even while the
+    // phone is paused. Keep the real initialization tags for its next IDR.
+    if (flv_discard_paused(out, preroll, corrected)) return true;
+    if (!begin_output(out)) return false;
+    if (!corrected.empty()) data = corrected.data();
+    if (!send_ts(out, data, size)) return false;
+    return flv_bootstrap(out, keyframe);
+}
+
+bool output_media(Output *out, const unsigned char *data, size_t size, bool preroll = false) {
+    return out->flv ? output_flv(out, data, size, preroll) :
+                      output_ts(out, data, size, preroll);
 }
 
 GstFlowReturn new_sample(GstAppSink *sink, gpointer opaque) {
@@ -391,7 +542,7 @@ GstFlowReturn new_sample(GstAppSink *sink, gpointer opaque) {
     GstMapInfo map {};
     bool okay = buffer && gst_buffer_map(buffer, &map, GST_MAP_READ);
     if (okay) {
-        okay = output_ts(out, map.data, map.size);
+        okay = output_media(out, map.data, map.size);
         gst_buffer_unmap(buffer, &map);
     }
     gst_sample_unref(sample);
@@ -418,26 +569,65 @@ bool has_idr(const unsigned char *data, size_t size) {
     return false;
 }
 
+bool has_avc_idr(const unsigned char *data, size_t size, unsigned length_size) {
+    if (!length_size || length_size > 4 || length_size == 3) return false;
+    bool idr = false;
+    size_t offset = 0;
+    while (offset < size) {
+        if (size - offset < length_size) return false;
+        size_t length = 0;
+        for (unsigned i = 0; i < length_size; ++i)
+            length = (length << 8) | data[offset++];
+        if (!length || length > size - offset) return false;
+        idr = idr || (data[offset] & 0x9f) == 5;
+        offset += length;
+    }
+    return idr;
+}
+
+unsigned avc_length_size(const GstStructure *shape) {
+    const GValue *value = gst_structure_get_value(shape, "codec_data");
+    GstBuffer *config = value && GST_VALUE_HOLDS_BUFFER(value) ?
+        gst_value_get_buffer(value) : nullptr;
+    unsigned char header[5] {};
+    if (!config || gst_buffer_get_size(config) < sizeof(header) ||
+            gst_buffer_extract(config, 0, header, sizeof(header)) != sizeof(header) ||
+            header[0] != 1) return 0;
+    return (header[4] & 3) + 1;
+}
+
+struct VideoShape {
+    int width = 0, height = 0;
+    unsigned length_size = 0;
+};
+
+VideoShape parsed_video_shape(GstPad *pad, bool flv) {
+    VideoShape result;
+    GstCaps *caps = gst_pad_get_current_caps(pad);
+    if (caps && !gst_caps_is_empty(caps)) {
+        const GstStructure *shape = gst_caps_get_structure(caps, 0);
+        gst_structure_get_int(shape, "width", &result.width);
+        gst_structure_get_int(shape, "height", &result.height);
+        if (flv) result.length_size = avc_length_size(shape);
+    }
+    if (caps) gst_caps_unref(caps);
+    return result;
+}
+
 GstPadProbeReturn parsed_video(GstPad *pad, GstPadProbeInfo *info, gpointer opaque) {
     Output *out = static_cast<Output *>(opaque);
     GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
     if (!buffer || GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT))
         return GST_PAD_PROBE_OK;
-    GstCaps *caps = gst_pad_get_current_caps(pad);
-    int width = 0, height = 0;
-    if (caps && !gst_caps_is_empty(caps)) {
-        const GstStructure *shape = gst_caps_get_structure(caps, 0);
-        gst_structure_get_int(shape, "width", &width);
-        gst_structure_get_int(shape, "height", &height);
-    }
-    if (caps) gst_caps_unref(caps);
+    const VideoShape shape = parsed_video_shape(pad, out->flv);
     GstMapInfo map {};
     bool idr = false;
-    if (width > 0 && height > 0 && gst_buffer_map(buffer, &map, GST_MAP_READ)) {
-        idr = has_idr(map.data, map.size);
+    if (shape.width > 0 && shape.height > 0 && gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+        idr = out->flv ? has_avc_idr(map.data, map.size, shape.length_size) :
+                         has_idr(map.data, map.size);
         if (idr && !out->keyframe.exchange(true))
             g_printerr("stage=kodi_video_ready width=%d height=%d bytes=%zu\n",
-                       width, height, map.size);
+                       shape.width, shape.height, map.size);
         gst_buffer_unmap(buffer, &map);
     }
     if (!idr) {
@@ -462,6 +652,126 @@ void fail_output(Output *out, const char *stage) {
     end_output(out);
     wake_output(out);
     g_printerr("stage=kodi_media_failure reason=%s\n", stage);
+}
+
+
+struct FlvInput {
+    Output *out;
+    bool audio, attached = false;
+    GstSegment segment;
+    FlvInput(Output *owner, bool is_audio) : out(owner), audio(is_audio) {
+        gst_segment_init(&segment, GST_FORMAT_TIME);
+    }
+};
+
+bool flv_time_ms(const GstSegment &segment, GstClockTime timestamp, gint64 *result) {
+    if (!GST_CLOCK_TIME_IS_VALID(timestamp) || segment.format != GST_FORMAT_TIME)
+        return false;
+    guint64 magnitude = 0;
+    const int sign = gst_segment_to_running_time_full(
+        &segment, GST_FORMAT_TIME, timestamp, &magnitude);
+    if (!sign) return false;
+    // Quantize each original timestamp to FLV's millisecond clock. Floor
+    // negative times too; no frame-rate interpolation or monotonic clamp.
+    const gint64 whole = static_cast<gint64>(magnitude / GST_MSECOND);
+    *result = sign < 0 ? -whole - (magnitude % GST_MSECOND ? 1 : 0) : whole;
+    return true;
+}
+
+bool flv_audio_caps(GstPad *pad) {
+    GstCaps *caps = gst_pad_get_current_caps(pad);
+    bool valid = false;
+    if (caps && !gst_caps_is_empty(caps)) {
+        const GstStructure *shape = gst_caps_get_structure(caps, 0);
+        const GValue *value = gst_structure_get_value(shape, "codec_data");
+        GstBuffer *config = value && GST_VALUE_HOLDS_BUFFER(value) ?
+            gst_value_get_buffer(value) : nullptr;
+        unsigned char bytes[2] {};
+        valid = config && gst_buffer_get_size(config) >= sizeof(bytes) &&
+            gst_buffer_extract(config, 0, bytes, sizeof(bytes)) == sizeof(bytes) &&
+            (bytes[0] >> 3) == 2;
+    }
+    if (caps) gst_caps_unref(caps);
+    return valid;
+}
+
+bool flv_attach_audio(FlvInput *input, GstPad *source) {
+    if (!input->audio || input->attached) return true;
+    if (!flv_audio_caps(source)) return false;
+    GstPad *sink = gst_element_request_pad_simple(input->out->mux, "audio");
+    if (!sink) return false;
+    const bool linked = gst_pad_link(source, sink) == GST_PAD_LINK_OK;
+    if (!linked) gst_element_release_request_pad(input->out->mux, sink);
+    gst_object_unref(sink);
+    input->attached = linked;
+    // gst_pad_push_data rechecks sticky events after this BUFFER probe,
+    // forwarding the real stream-start/caps/segment to the newly linked pad.
+    return linked;
+}
+
+void flv_input_event(FlvInput *input, GstEvent *event) {
+    if (GST_EVENT_TYPE(event) == GST_EVENT_SEGMENT) {
+        const GstSegment *segment = nullptr;
+        gst_event_parse_segment(event, &segment);
+        if (segment) input->segment = *segment;
+    } else if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_START) {
+        std::lock_guard<std::mutex> guard(input->out->flv_lock);
+        (input->audio ? input->out->flv_audio : input->out->flv_video).clear();
+    }
+}
+
+bool flv_input_stamp(FlvInput *input, GstBuffer *buffer, FlvStamp *stamp) {
+    stamp->bytes = gst_buffer_get_size(buffer);
+    GstClockTime dts = GST_BUFFER_DTS(buffer);
+    // AAC has no picture reordering; its presentation timestamp is also
+    // its decoding time when the upstream audio parser omits DTS.
+    if (input->audio && !GST_CLOCK_TIME_IS_VALID(dts)) dts = GST_BUFFER_PTS(buffer);
+    return stamp->bytes && stamp->bytes <= KODI_MAX_INPUT_BYTES &&
+        flv_time_ms(input->segment, GST_BUFFER_PTS(buffer), &stamp->pts_ms) &&
+        flv_time_ms(input->segment, dts, &stamp->dts_ms);
+}
+
+bool flv_queue_stamp(FlvInput *input, const FlvStamp &stamp) {
+    std::lock_guard<std::mutex> guard(input->out->flv_lock);
+    auto &pending = input->audio ? input->out->flv_audio : input->out->flv_video;
+    if (pending.size() >= 256) return false;
+    pending.push_back(stamp);
+    return true;
+}
+
+GstPadProbeReturn flv_input(GstPad *pad, GstPadProbeInfo *info, gpointer opaque) {
+    auto *input = static_cast<FlvInput *>(opaque);
+    Output *out = input->out;
+    if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+        flv_input_event(input, GST_PAD_PROBE_INFO_EVENT(info));
+        return GST_PAD_PROBE_OK;
+    }
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (!buffer || out->cancelled || out->failed) return GST_PAD_PROBE_DROP;
+    if (!gst_buffer_get_size(buffer) && GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP))
+        return GST_PAD_PROBE_DROP;
+    FlvStamp stamp {};
+    if (!flv_input_stamp(input, buffer, &stamp)) {
+        fail_output(out, "flv_input_timestamp");
+        return GST_PAD_PROBE_DROP;
+    }
+    const bool queued = flv_queue_stamp(input, stamp);
+    if (!queued || !flv_attach_audio(input, pad)) {
+        fail_output(out, queued ? "flv_audio_attach" : "flv_timestamp_queue");
+        return GST_PAD_PROBE_DROP;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+bool install_flv_input(Output *out, GstPad *pad, bool audio) {
+    if (!pad) return false;
+    auto *input = new FlvInput(out, audio);
+    const gulong id = gst_pad_add_probe(pad,
+        static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER |
+            GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_FLUSH),
+        flv_input, input, [](gpointer value) { delete static_cast<FlvInput *>(value); });
+    if (!id) delete input;
+    return id != 0;
 }
 
 const char *source_role(GstObject *source) {
@@ -597,31 +907,63 @@ void set_audio_caps(bool adts) {
     }
 }
 
-bool create_pipeline(uint64_t timestamp) {
+bool init_gstreamer() {
     GError *error = nullptr;
-    if (!gst_init_check(nullptr, nullptr, &error)) {
-        if (error) g_error_free(error);
-        return false;
-    }
-    std::unique_ptr<Output> out(new Output());
-    if (getrandom(&out->session, sizeof(out->session), 0) != sizeof(out->session))
-        return false;
-    out->audio_ct = audio_ct;
+    const bool okay = gst_init_check(nullptr, nullptr, &error);
+    if (error) g_error_free(error);
+    return okay;
+}
+
+std::string mirror_pipeline_description(bool flv) {
     std::string launch =
         "appsrc name=video_src format=time is-live=true block=false max-bytes=2097152 "
-        "! h264parse name=parser config-interval=-1 "
-        "! video/x-h264,stream-format=byte-stream,alignment=au ! mux. ";
-    // Prepare the bounded audio branch only after actual video. A late format
-    // can then use the same video pipeline instead of losing its only IDR.
+        "! h264parse name=parser config-interval=-1 ";
+    launch += flv ? "! video/x-h264,stream-format=avc,alignment=au ! mux. " :
+                        "! video/x-h264,stream-format=byte-stream,alignment=au ! mux. ";
+    // The encoder branch is bounded and only receives actual phone audio.
+    // In FLV mode its mux pad is created on the first encoded AAC buffer.
     launch +=
         "appsrc name=audio_src format=time is-live=true block=false max-bytes=1048576 "
         "! aacparse ! avdec_aac ! audioconvert ! audioresample "
         "! audio/x-raw,format=F32LE,rate=44100,channels=2,layout=interleaved "
-        "! avenc_aac bitrate=128000 ! aacparse "
+        "! avenc_aac bitrate=128000 ! aacparse ";
+    launch += flv ?
+        "! capsfilter name=encoded_audio caps=\"audio/mpeg,mpegversion=4,profile=lc,stream-format=raw\" " :
         "! audio/mpeg,mpegversion=4,stream-format=adts ! mux. ";
-    // Private IPC/HTTP must not retain a sparse frame tail to fill a UDP packet group.
-    launch += "mpegtsmux name=mux alignment=0 pat-interval=9000 pmt-interval=9000 "
-              "! appsink name=output emit-signals=true sync=false max-buffers=8";
+    launch += flv ?
+        "flvmux name=mux streamable=true enforce-increasing-timestamps=false skip-backwards-streams=false " :
+        "mpegtsmux name=mux alignment=0 pat-interval=9000 pmt-interval=9000 ";
+    launch += "! appsink name=output emit-signals=true sync=false max-buffers=8";
+    return launch;
+}
+
+bool mirror_input_probes(GstElement *pipeline, Output *out) {
+    GstElement *parser = gst_bin_get_by_name(GST_BIN(pipeline), "parser");
+    GstPad *pad = gst_element_get_static_pad(parser, "src");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, parsed_video,
+                     out, nullptr);
+    bool inputs_ready = !out->flv || install_flv_input(out, pad, false);
+    gst_object_unref(pad);
+    gst_object_unref(parser);
+    if (out->flv) {
+        GstElement *encoded = gst_bin_get_by_name(GST_BIN(pipeline), "encoded_audio");
+        GstPad *source = encoded ? gst_element_get_static_pad(encoded, "src") : nullptr;
+        inputs_ready = inputs_ready && install_flv_input(out, source, true);
+        if (source) gst_object_unref(source);
+        if (encoded) gst_object_unref(encoded);
+    }
+    return inputs_ready;
+}
+
+bool create_pipeline(uint64_t timestamp) {
+    if (!init_gstreamer()) return false;
+    GError *error = nullptr;
+    std::unique_ptr<Output> out(new Output());
+    if (getrandom(&out->session, sizeof(out->session), 0) != sizeof(out->session))
+        return false;
+    out->audio_ct = audio_ct;
+    out->flv = use_framed_flv;
+    const std::string launch = mirror_pipeline_description(out->flv);
     GstElement *pipeline = gst_parse_launch(launch.c_str(), &error);
     if (error || !pipeline) {
         if (error) {
@@ -639,17 +981,18 @@ bool create_pipeline(uint64_t timestamp) {
     media.audio = gst_bin_get_by_name(GST_BIN(pipeline), "audio_src");
     media.sink = gst_bin_get_by_name(GST_BIN(pipeline), "output");
     media.bus = gst_element_get_bus(pipeline);
+    media.output->pipeline = pipeline;
+    media.output->mux = gst_bin_get_by_name(GST_BIN(pipeline), "mux");
+    gst_object_unref(media.output->mux); // pipeline owns the borrowed mux
     // GstBaseTsMux (1.26) only skips empty pads on an aggregate timeout.
     // Keep its normal live-clock path: GstAggregator's inactive-pad fast path
     // passes timeout=false while the mux still waits for the unused audio pad.
     set_caps(media.video, "video/x-h264,stream-format=byte-stream,alignment=au");
     set_audio_caps(true);
-    GstElement *parser = gst_bin_get_by_name(GST_BIN(pipeline), "parser");
-    GstPad *pad = gst_element_get_static_pad(parser, "src");
-    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, parsed_video,
-                     media.output.get(), nullptr);
-    gst_object_unref(pad);
-    gst_object_unref(parser);
+    if (!mirror_input_probes(pipeline, media.output.get())) {
+        stop_media();
+        return false;
+    }
     g_signal_connect(media.sink, "new-sample", G_CALLBACK(new_sample), media.output.get());
     gst_bus_set_sync_handler(media.bus, bus_message, media.output.get(), nullptr);
     if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
@@ -672,7 +1015,7 @@ GstFlowReturn new_preroll(GstAppSink *sink, gpointer opaque) {
     GstMapInfo map {};
     bool okay = buffer && gst_buffer_map(buffer, &map, GST_MAP_READ);
     if (okay) {
-        okay = output_ts(out, map.data, map.size, true);
+        okay = output_media(out, map.data, map.size, true);
         gst_buffer_unmap(buffer, &map);
     }
     // Appsink repeats this preroll as its first PLAYING sample.
@@ -714,13 +1057,18 @@ UriStream uri_stream(GstPad *pad) {
     return result;
 }
 
-const char *uri_branch_description(UriStream kind) {
+const char *uri_branch_description(UriStream kind, bool flv) {
     switch (kind) {
     case URI_VIDEO:
+        if (flv) return "queue max-size-bytes=2097152 max-size-time=2000000000 max-size-buffers=0 "
+            "! h264parse name=uri_h264_parser config-interval=-1 "
+            "! capsfilter caps=\"video/x-h264,stream-format=avc,alignment=au\"";
         return "queue max-size-bytes=2097152 max-size-time=2000000000 max-size-buffers=0 "
                "! h264parse name=uri_h264_parser config-interval=-1 "
                "! capsfilter caps=\"video/x-h264,stream-format=byte-stream,alignment=au\"";
     case URI_AUDIO:
+        if (flv) return "queue max-size-bytes=1048576 max-size-time=2000000000 max-size-buffers=0 "
+            "! aacparse ! capsfilter caps=\"audio/mpeg,mpegversion=4,profile=lc,stream-format=raw\"";
         return "queue max-size-bytes=1048576 max-size-time=2000000000 max-size-buffers=0 "
                "! aacparse ! capsfilter caps=\"audio/mpeg,mpegversion=4,profile=lc,stream-format=adts\"";
     default:
@@ -729,9 +1077,21 @@ const char *uri_branch_description(UriStream kind) {
     }
 }
 
+bool uri_branch_output(Output *out, UriStream kind, GstElement *branch) {
+    if (kind != URI_DRAIN && out->flv) {
+        GstPad *source = gst_element_get_static_pad(branch, "src");
+        const bool configured = install_flv_input(out, source, kind == URI_AUDIO);
+        if (source) gst_object_unref(source);
+        if (!configured) return false;
+    }
+    if (kind != URI_DRAIN && !(out->flv && kind == URI_AUDIO) &&
+            !gst_element_link(branch, out->mux)) return false;
+    return true;
+}
+
 GstElement *uri_branch(Output *out, UriStream kind) {
     GError *error = nullptr;
-    GstElement *branch = gst_parse_bin_from_description(uri_branch_description(kind), TRUE, &error);
+    GstElement *branch = gst_parse_bin_from_description(uri_branch_description(kind, out->flv), TRUE, &error);
     if (!branch || error) {
         if (error) g_error_free(error);
         if (branch) gst_object_unref(branch);
@@ -741,7 +1101,7 @@ GstElement *uri_branch(Output *out, UriStream kind) {
         gst_object_unref(branch);
         return nullptr;
     }
-    if (kind != URI_DRAIN && !gst_element_link(branch, out->mux)) return nullptr;
+    if (!uri_branch_output(out, kind, branch)) return nullptr;
     return branch;
 }
 
@@ -870,16 +1230,16 @@ bool uri_paused(Output *out) {
 }
 
 bool uri_complete_bootstrap(Output *out) {
-    if (out->started) return true;
+    if (out->bootstrap_ready) return true;
     // Retain a bounded joinable prefix, then stop the source clock again.
     if (!uri_set_state(out, GST_STATE_PLAYING)) return false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-    while (!out->started && uri_active(out)) {
+    while (!out->bootstrap_ready && uri_active(out)) {
         const int remaining = remaining_ms(deadline);
         if (!remaining || !uri_wait_wake(out, remaining)) return false;
     }
     if (!uri_set_state(out, GST_STATE_PAUSED)) return false;
-    return uri_paused(out) && out->started;
+    return uri_paused(out) && out->bootstrap_ready;
 }
 
 bool uri_preroll(Output *out, double start_position) {
@@ -942,11 +1302,8 @@ void uri_element_added(GstBin *, GstBin *, GstElement *element, gpointer opaque)
 }
 
 bool create_uri_pipeline(const char *uri, double start_position) {
+    if (!init_gstreamer()) return false;
     GError *error = nullptr;
-    if (!gst_init_check(nullptr, nullptr, &error)) {
-        if (error) g_error_free(error);
-        return false;
-    }
     if (!kodi_uri_policy_init()) {
         g_printerr("stage=kodi_media_failure reason=uri_policy_unavailable\n");
         return false;
@@ -955,12 +1312,15 @@ bool create_uri_pipeline(const char *uri, double start_position) {
     if (getrandom(&out->session, sizeof(out->session), 0) != sizeof(out->session))
         return false;
     out->hls = true;
+    out->flv = use_framed_flv;
     out->paused = paused;
     out->priming = start_position > 0;
     out->start_position = start_position;
     out->wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (out->wake_fd < 0) return false;
-    const char *launch =
+    const char *launch = out->flv ?
+        "flvmux name=mux streamable=true enforce-increasing-timestamps=false skip-backwards-streams=false "
+        "! appsink name=output emit-signals=true sync=true max-buffers=8" :
         "mpegtsmux name=mux alignment=7 pat-interval=9000 pmt-interval=9000 "
         "! appsink name=output emit-signals=true sync=true max-buffers=8";
     GstElement *pipeline = gst_parse_launch(launch, &error);
@@ -1065,6 +1425,10 @@ void change_pause(bool value) {
 }
 
 int kodi_renderer_init(const char *socket_path) {
+    return kodi_renderer_init(socket_path, false);
+}
+
+int kodi_renderer_init(const char *socket_path, bool framed_flv) {
     std::lock_guard<std::mutex> state_guard(state_lock);
     stop_media(true);
     cancel_retired_uri();
@@ -1089,6 +1453,7 @@ int kodi_renderer_init(const char *socket_path) {
         return -1;
     }
     transport_fd = fd;
+    use_framed_flv = framed_flv;
     pipeline_failures = 0;
     const char hello[] = "J{\"event\":\"idle\",\"protocol\":1}";
     return send_packet(hello, sizeof(hello) - 1, "idle") ? 0 : -1;
