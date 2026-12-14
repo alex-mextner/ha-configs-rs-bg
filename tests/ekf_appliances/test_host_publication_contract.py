@@ -226,6 +226,7 @@ class HostPublicationContracts(unittest.TestCase):
                 "ha_kodi_fireplace.py",
                 "ha_kodi_fireplace_rotation.py",
                 "ha_kodi_fireplace_policy.py",
+                "ha_kodi_fireplace_readiness.py",
                 "ha_kodi_fireplace_events.py",
                 "ha_kodi_youtube_manifest.py",
                 "ha_kodi_youtube_resolve.py",
