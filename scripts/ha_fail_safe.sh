@@ -72,7 +72,7 @@ get_dataplicity_url() {
 DATAPLICITY_URL="${DATAPLICITY_URL:-$(get_dataplicity_url)}"
 if [ -z "$DATAPLICITY_URL" ]; then
     log "⚠ Could not determine Dataplicity URL from core.config"
-    DATAPLICITY_URL="https://spry-gazelle-4693.dataplicity.io/"
+    DATAPLICITY_URL="${HA_FAIL_SAFE_DATAPLICITY_FALLBACK_URL:-}"
 fi
 
 # Probe the HA API with the long-lived token when available so health checks get
@@ -113,6 +113,7 @@ check_ha() {
 }
 
 check_dataplicity() {
+    [ -n "$DATAPLICITY_URL" ] || { log "Dataplicity URL unknown and HA_FAIL_SAFE_DATAPLICITY_FALLBACK_URL unset; check skipped"; return 0; }
     local api_url="${DATAPLICITY_URL%/}/api/"
     local root_url="${DATAPLICITY_URL%/}/"
     local headers body response template subdomain

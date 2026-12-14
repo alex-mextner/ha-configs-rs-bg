@@ -78,6 +78,9 @@ class BluetoothDeploymentTests(unittest.TestCase):
                 os.environ,
                 HA_COMPOSE_ENV_FILE=str(Path(tmp) / "absent"),
                 HA_COMPOSE_OVERLAYS=str(overlay),
+                HA_LAN_SUBNET="198.51.100.0/24",
+                HA_LAN_GATEWAY="198.51.100.1",
+                HA_MDNS_RELAY_IP="198.51.100.5",
             )
             for key in (
                 "CHATGPT_WEB_API_KEY",

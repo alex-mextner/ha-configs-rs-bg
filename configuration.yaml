@@ -123,7 +123,7 @@ scene: !include scenes.yaml
 
 # media_player:
 #   #   - platform: samsungtv_tizen
-#   # host: 192.168.0.26
+#   # host: <device-ip>
 #   # mac: 24:4B:03:CE:05:E???
 #   - platform: universal
 #     name: tv
@@ -177,7 +177,7 @@ logger:
   default: info
 
 homeassistant:
-  internal_url: "http://192.168.0.39:8123"
+  internal_url: !secret ha_internal_url
   packages: !include_dir_named packages
 
 lovelace:
