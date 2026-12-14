@@ -378,7 +378,7 @@ services:
       - "homeassistant.local:host-gateway"
     # mDNS relay LAN <-> ha-net, so HA (bridge network, no LAN leg) discovers Yandex stations,
     # Cast and ESPHome by name although their IPs are plain DHCP. Only this container has a LAN
-    # leg (macvlan 192.168.0.5): putting HA itself on the LAN broke access to 192.168.0.39:8123
+    # leg (macvlan HA_MDNS_RELAY_IP): putting HA itself on the LAN broke access to the host's :8123
     # (replies left through the macvlan leg with the wrong source). It serves no ports.
     # Only the service types in the filter are relayed, so HA's own 172.20.x announcement
     # never reaches the LAN (homeassistant.local is published by ha-mdns.service on the host).
@@ -393,7 +393,7 @@ services:
     networks:
       ha-net: {}
       lan:
-        ipv4_address: 192.168.0.5
+        ipv4_address: ${HA_MDNS_RELAY_IP:?set HA_MDNS_RELAY_IP in .env (see .env.example)}
     deploy:
       resources:
         limits:
@@ -412,13 +412,13 @@ networks:
   chatgpt-web:
     driver: bridge
   lan:
-    # macvlan on the cable NIC for avahi-reflector only. 192.168.0.5 is outside the router's
-    # DHCP pool (.10-.254). The host itself can't talk to macvlan children (by design).
+    # macvlan on the cable NIC for avahi-reflector only. HA_MDNS_RELAY_IP is outside the router's
+    # DHCP pool. The host itself can't talk to macvlan children (by design).
     driver: macvlan
     driver_opts:
       parent: enp3s0
     ipam:
       config:
-        - subnet: 192.168.0.0/24
-          gateway: 192.168.0.1
-          ip_range: 192.168.0.5/32
+        - subnet: ${HA_LAN_SUBNET:?set HA_LAN_SUBNET in .env (see .env.example)}
+          gateway: ${HA_LAN_GATEWAY:?set HA_LAN_GATEWAY in .env (see .env.example)}
+          ip_range: ${HA_MDNS_RELAY_IP}/32

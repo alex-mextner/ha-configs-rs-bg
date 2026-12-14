@@ -1,0 +1,65 @@
+# Paths that legitimately name this site's hosts, LAN/Docker addresses or device ids, one glob per line (see scripts/check_private_topology.py).
+# Interim: each entry is a live-consumed file (HA config, compose, host scripts, deployed host configs) or a test that pins one;
+# rewriting the value there needs a deploy and a validation on a copy of the live config. Remove an entry when its file is scrubbed.
+
+# Host configs: directories, flake outputs and unit names are the host names the machines deploy as.
+machines/**
+
+# Live Home Assistant config, compose and host scripts: Docker bridge addresses (ha-net), device-id entity ids, hardware names.
+configuration.yaml
+custom_components/chatgpt_native/__init__.py
+custom_components/ekf_appliances/native_ir.py
+custom_components/ekf_appliances/receiver.py
+custom_components/plant_care_alerts/__init__.py
+custom_components/rutracker_transmission/__init__.py
+custom_components/rutracker_transmission/const.py
+docker/bluetooth/Corefile
+ha.docker-compose.yaml
+packages/glances_monitor.yaml
+packages/host_actions.yaml
+packages/kodi_lifecycle.yaml
+packages/living_room_evening.yaml
+packages/living_room_fireplace.yaml
+packages/media_power_pairs.yaml
+packages/music_remote.yaml
+packages/network_devices.yaml
+packages/projector.yaml
+packages/recorder.yaml
+packages/remote_announcements.yaml
+packages/soil_moisture.yaml
+scripts.yaml
+scripts/chatgpt-native/bridge.py
+scripts/host/ha-host-actions.py
+scripts/host/ha-host-actions.service
+scripts/host/ha-mdns-publish.py
+scripts/host/ha_kodi_prestart.py
+scripts/host/ha_kodi_youtube_resolve.py
+scripts/host/ha_plant_sensor_recovery.py
+scripts/host/kodi/plugin.video.hayoutube/default.py
+scripts/ma_accounts.py
+scripts/provision_ha_core_update.py
+scripts/soil_moisture/ha-soil-moisture.service
+scripts/soil_moisture/soil_bridge.py
+scripts/transmission_errors.py
+www/network-devices/network-devices-card.js
+
+# Tests that pin the live values above.
+tests/ekf_appliances/test_native_ir.py
+tests/ekf_appliances/test_remote_control_boundary.py
+tests/ekf_appliances/test_universal_remote_dispatch.py
+tests/evening_scene/test_living_room_evening.py
+tests/ha_core_update/test_provision.py
+tests/kodi_fireplace/test_kodi_prestart.py
+tests/kodi_fireplace/test_smarttube_provider.py
+tests/plant_care/test_card.cjs
+tests/plant_recovery/test_recovery.py
+tests/test_bluetooth_deployment.py
+tests/test_bluetooth_network_contract.py
+tests/test_bluetooth_wrapper.py
+tests/test_health_watchdog.py
+tests/test_remote_announcements.py
+tests/test_remote_announcements_ha.py
+tests/test_remote_announcements_rejection_ha.py
+
+# CI target description of the deployed Kodi build (board and OS of the runtime it must match).
+.github/workflows/kodi-inputstream-portable.yml

@@ -1,7 +1,7 @@
 # machines/backup: nightly encrypted backups to Google Drive
 
 Every homelab host backs up its own state every night with [restic](https://restic.net) (encrypted, incremental,
-deduplicated) through [rclone](https://rclone.org) to the owner's Google Drive (invntrm@gmail.com, 5 TB). Each host
+deduplicated) through [rclone](https://rclone.org) to the owner's Google Drive (<owner-google-account>, 5 TB). Each host
 has its own repository, its own restic password and its own Google token, from its own Google Cloud project with
 scope `drive.file`: that token reaches only the folder the host created, so a host that is broken into (bananapi-m4
 runs GitHub Actions jobs) can delete its own backups but no other host's (Secrets):
@@ -128,7 +128,7 @@ no `check`, which locks): `drive.file` access is per file, so anything ubuntu-pc
 `forget`, `prune`, `repair`, a backup) is invisible to that host's own token, whose next prune or `check` then breaks.
 
 1. **A Google Cloud project for the host** (in a browser, once per host): Google Cloud Console → new project
-   `homelab-backup-<host>` → enable "Google Drive API" → OAuth consent screen (External, add invntrm@gmail.com as
+   `homelab-backup-<host>` → enable "Google Drive API" → OAuth consent screen (External, add <owner-google-account> as
    test user, then "Publish app": `drive.file` is a non-sensitive scope, so publishing needs no Google review, and
    a published app's token does not expire after 7 days) → Credentials → OAuth client ID, type "Desktop app". Keep
    the client id and secret in the password manager (https://rclone.org/drive/#making-your-own-client-id). The
