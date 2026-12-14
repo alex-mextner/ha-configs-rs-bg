@@ -7,7 +7,7 @@ The following scripts are also available in Home Assistant and through the exist
 | Action | Script | Behavior |
 | --- | --- | --- |
 | Следующий камин | `script.living_room_fireplace_next` | Replaces the currently owned fireplace with another eligible recording; does not power on devices. |
-| Камин в избранное | `script.living_room_fireplace_favorite` | Gives the current recording priority among recently seen recordings. |
+| Камин в избранное | `script.living_room_fireplace_favorite` | Doubles the current recording’s probability weight in the next weighted order. |
 | Не показывать этот камин | `script.living_room_fireplace_exclude` | Excludes that recording and alternate uploads from future selection. |
 | Вернуть этот камин | `script.living_room_fireplace_normal` | Restores the current recording to the normal list, undoing favorite or exclude. |
 
@@ -39,7 +39,48 @@ The controller rereads `scripts/host/kodi_fireplaces.json` before selection and 
 
 Each recurrence field must be either `"none"` (the full available timeline was inspected with the documented method and no recurrence was detected) or a finite interval of at least 3,600 seconds. Without an explicit owner selection, missing, unknown, AI-generated, close-up-only and unapproved sources are rejected before resolution or native playback. Evidence should record provenance, analysis method, full timeline coverage, thresholds, file digest and limitations; the admission flag is a reviewed decision, not an automated authenticity claim. Optional analysis fields remain available in the catalog for that detail.
 
-Every admitted recording plays once with `repeat=off`. There is no 60-minute minimum: a verified nonlooping 52:34 recording is eligible. The old 7–30-second local fragments remain disabled. `content_id` identifies the underlying footage, including alternate resolutions and uploads. Its last dispatch is durably reserved before `Player.Open` and confirmed on success. Automatic continuation and recovery apply a 3,600-second recording cooldown across bridge restarts; explicit commands may cycle A, B, A. Resolver failures and proven no-dispatch rejections release only their own reservation; an uncertain dispatched Open keeps its history. Unseen recordings come first. A favorite receives one hour of recency priority among seen recordings, while footage unseen for longer still takes precedence. Exact local cache aliases are preferred to online aliases of that same recording. Exclusions persist by `content_id` in `fireplace-policy.json`.
+Every admitted recording plays once with `repeat=off`. There is no 60-minute
+minimum: a verified nonlooping 52:34 recording is eligible. The old 7–30-second
+local fragments remain disabled. `content_id` identifies the underlying footage,
+including alternate resolutions and uploads. Its last dispatch is durably
+reserved before `Player.Open` and confirmed on success. Automatic continuation
+and recovery apply a 3,600-second recording cooldown across bridge restarts;
+explicit commands may cycle A, B, A. Proven no-dispatch rejections restore their
+own reservation and queue position; an uncertain dispatched Open keeps both its
+history and the consumed position. Exclusions persist by recording identity.
+
+The fireplace now calls the same `ha_host_ambient_media.weighted_order` used by
+[the recovered guinea-pig playback script](ambient-media-selection.md). Its
+Efraimidis–Spirakis key is `log(U) * (1 + shows)^1.5 / multiplier`, sorted in
+descending order. `U` uses the original nonzero random grid. Less-shown footage
+has greater probability, while every eligible recording has a place in the
+permutation. A favorite or explicit owner choice has multiplier 2; normal has 1.
+These flags never multiply twice. There is no later recency sort which would
+overwrite the weighted result. History only resolves exactly equal keys.
+
+Explicit Start creates one new permutation. Next, natural EOF and bounded
+recovery continue its durable remaining positions; bridge restart preserves
+that queue. A new permutation is drawn when the eligible remainder is exhausted.
+Current admission, exclusions, cooldowns and adjacent-footage guards are checked
+again before consumption. Sources added during a cycle join the next draw.
+Local and online aliases occupy one content position, with the verified local
+cache attempted first. An unavailable preparation advances past that recording
+only after its remaining aliases have failed, without adding a show. Pause,
+seek or cancellation during preparation preserves that unplayed position. If
+unavailable entries exhaust the remaining cycle, the same request may draw one
+fresh cycle within its original deadline, excluding all footage already tried
+by that request. It never extends the deadline or weakens the playback guards.
+
+`fireplace-policy.json` keeps `shows`, `last_counted_attempt` and the remaining
+`cycle` alongside the existing history and preferences. A show is counted only
+when a real native Started callback is matched to the exact active generation,
+owned file, repeat-off proof and expected duration. Resolver success, dispatch,
+progress polling and readiness acknowledgements do not count. The count and
+attempt identity are written atomically, so duplicate callbacks or a crash
+between policy and selection writes cannot count the same generation twice.
+Existing files migrate with their history and preferences intact; unknown old
+show totals begin at zero instead of being invented from cooldown timestamps.
+
 
 The three former wide-view sources are retained only for old ownership recognition. `_qYq2ovZEcc` remains a candidate because filming and full audio/video recurrence are unverified. `E5TbdUYIGBs` and `CFhngLefFR8` are rejected following their own AI disclosures and descriptions of manual looping. The older close-up IDs and three local fragments remain unselectable. A long upload, realistic thumbnail or creator claim does not substitute for approval.
 
@@ -57,7 +98,7 @@ The local authenticated `/kodi/fireplace` endpoint accepts only a fixed lifecycl
 
 Only a matching native natural-end event can advance playback. The controller also checks current generation, manual intent, repeat ownership and an empty native player immediately before the next Open. Absence alone cannot trigger autoplay. Manual stop, speed/repeat mode or source changes revoke continuation. Pause suspends the queue; a matching native resume with fresh file/generation/repeat proof restores it. Seeking invalidates an already queued transition and renews that recording's cooldown, while preserving continuation after a later natural EOF. Older EOF events cannot cross a pause/resume or seek boundary. Delayed and duplicate events from an old attempt cannot replace a newer source. Power-driven Kodi shutdown first sets an in-memory cancellation and a durable generation fence without native RPC or waiting for the launch lock. A storage/audit failure cannot prevent native power-off, and its sanitized exception class is recorded. Bridge restart retains cleanup ownership but does not reconstruct permission for automatic continuation from missing events.
 
-The host observer waits for lifecycle events rather than polling idle playback. Restarted or uncertain deliveries, and already received native starts awaiting coherent proof, get a finite 30-second reconciliation window, at most one observation per second; settled, paused and idle states do not create this polling loop. HTTP GET returns a published snapshot and nudges that worker without native RPC or the launch lock. Home Assistant refreshes on native state or title changes and explicit actions, with at most five delayed readbacks after a transition; position-only attribute updates do not trigger refreshes. Bounded startup reconciliation still reads progress until the source is proven. A sparse progress watchdog runs every 30 seconds only after a correlated native start of the exact owned, unpaused video. Two matching native playback-clock observations at least 30 seconds apart can prove a silent stall in the middle of a long recording; detection therefore normally takes 30–60 seconds rather than waiting for the advertised end. Each observation uses bounded read-only active-player, file and progress checks. Idle, paused, foreign playback and changed repeat/speed stop this watchdog. Native pause/resume and seek reset its evidence; resume rearms it with fresh ownership proof. Every timer carries its attempt, generation sequence and manual-control epoch, so an already queued cancelled timer cannot cross a later control boundary. The replacement also requires native speed 1 and repeat off immediately before Open. A pause/seek which cancels an owned replacement before Open retains the exact old lease and can resume its queue; a newer intent, Stop, changed file or uncertain Open cannot use that restoration. Native playback errors or a proven stall may move to another eligible source, at most twice per explicit session. Recovery never powers on a device or changes volume. Without an eligible source, playback ends with a truthful unavailable status.
+The host observer waits for lifecycle events rather than polling idle playback. Restarted or uncertain deliveries, and already received native starts awaiting coherent proof, get a finite 30-second reconciliation window, at most one observation per second; settled, paused and idle states do not create this polling loop. HTTP GET returns a published snapshot and nudges that worker without native RPC or the launch lock. Home Assistant uses the separate fixed `POST {"action":"status"}` request: it waits up to two seconds for an observation which began after that request, and returns that new proof in the same HTTP response. A timeout returns `unknown`, `progressing=false`, `error=observation_pending`; it cannot present the old playing snapshot as fresh. The wait holds neither the launch lock nor a native RPC transport. This fixes the observed false voice failure where GET returned a 6.9-second-old snapshot and HA retained it while its debounce delayed the next refresh. The REST sensor keeps its three-second HTTP timeout and sparse scan interval. Home Assistant refreshes on native state or title changes and explicit actions, with at most five delayed readbacks after a transition; position-only attribute updates do not trigger refreshes. Bounded startup reconciliation still reads progress until the source is proven. A sparse progress watchdog runs every 30 seconds only after a correlated native start of the exact owned, unpaused video. Two matching native playback-clock observations at least 30 seconds apart can prove a silent stall in the middle of a long recording; detection therefore normally takes 30–60 seconds rather than waiting for the advertised end. Each observation uses bounded read-only active-player, file and progress checks. Idle, paused, foreign playback and changed repeat/speed stop this watchdog. Native pause/resume and seek reset its evidence; resume rearms it with fresh ownership proof. Every timer carries its attempt, generation sequence and manual-control epoch, so an already queued cancelled timer cannot cross a later control boundary. The replacement also requires native speed 1 and repeat off immediately before Open. A pause/seek which cancels an owned replacement before Open retains the exact old lease and can resume its queue; a newer intent, Stop, changed file or uncertain Open cannot use that restoration. Native playback errors or a proven stall may move to another eligible source, at most twice per explicit session. Recovery never powers on a device or changes volume. Without an eligible source, playback ends with a truthful unavailable status.
 
 
 A correlated native `started` event is retained before its first ownership read, so a transient read failure cannot consume the only callback. An uncertain pending Open may retain that evidence while its delivery generation is temporarily fenced; arming still requires the existing late promotion to commit the exact current generation and prove the owned file, repeat off and progress. Stop, replacement, cancellation, power fencing and process restart cannot restore that permission. Deferred evidence expires after 120 seconds; a later explicit status or resume event may nudge reconciliation within that age limit, but does not create a new native event or replay Open/SetRepeat. Fixed diagnostics distinguish deferred, ignored and armed outcomes and record the callback/catalog durations without media URLs, tokens or native response bodies.
@@ -127,13 +168,14 @@ contract; an explicit command does not silently take over an admitted launch.
 
 ## Manual rotation and automatic continuation
 
-An explicit Start or Next walks through the eligible recordings, preferring ones
-that have not played or were played longest ago. With two approved recordings,
-three consecutive manual commands may choose A, B, A. The same `content_id` is
-never an immediate substitute under another upload or cache filename. Favorites
-receive one hour of recency priority among previously seen recordings; unseen or
-much older recordings still take precedence. Excluded recordings remain excluded
-until explicitly returned to the normal list.
+An explicit Start redraws the shared weighted order; Next consumes its next
+eligible recording. With two approved recordings, three consecutive manual
+commands may choose A, B, A. The same `content_id` is never an immediate
+substitute under another upload or cache filename. Favorites receive twice the
+normal probability weight at the next draw; they cannot displace other eligible
+recordings from that cycle. Excluded recordings remain excluded until explicitly
+returned to the normal list.
+
 
 Automatic EOF continuation and recovery retain a 3600-second per-recording
 cooldown across restarts. This playback history is separate from the stricter
@@ -194,7 +236,7 @@ to a recording that replaced the one the user was looking at. An idle power-off
 keeps the idle receipt. An active power-off first fences locally, then settles
 ownership only from the matching confirmed Kodi shutdown result. A newer human
 intent invalidates an older shutdown completion; no media RPC is performed by
-this local settlement. Existing favorite/normal/exclude meanings are unchanged.
+this local settlement. Favorite, normal and exclude remain explicit per-recording preferences.
 
 
 ### Local file verification receipts
@@ -250,13 +292,14 @@ media assessments are preserved separately and have not become `approved`:
 | [q87NJ-696WM](https://www.youtube.com/watch?v=q87NJ-696WM) | The creator disclosed altered/generated sounds or visuals; which track is synthetic has not been established. |
 | [nHLrPFCkhN4](https://www.youtube.com/watch?v=nHLrPFCkhN4) | Only a 228-second prefix was analyzed; complete-recording authenticity and recurrence remain unverified. |
 
-This explicit choice has the same one-hour ranking bonus as a favorite. Unseen
-recordings remain ahead of previously played recordings. When all five sources
-are available, all three references and both verified local recordings receive a
-turn before a source repeats. The
-ordinary `normal`, `favorite` and `exclude` preferences still apply; `normal`
-removes the default bonus. Adjacent footage exclusion, shared-content aliases,
-one-hour automatic replay cooldowns and native repeat-off are unchanged.
+This explicit choice has the same multiplier 2 as a favorite in the shared
+weighted permutation. Each currently eligible recording occupies one position
+in a cycle before a new cycle is drawn. Ordinary `normal`, `favorite`
+and `exclude` preferences still apply; `normal` restores multiplier 1. The
+priority applies to every alias of that footage, so an available verified local
+cache still precedes its online alias. Adjacent-footage exclusion, one-hour
+automatic cooldowns and native repeat-off remain in force.
+
 
 Newly discovered videos cannot obtain this choice from metadata, their title or
 the absence of an AI label. They still require independent media verification or

@@ -117,6 +117,10 @@ def search_page(*identifiers: str) -> str:
             for ident in identifiers
         ]
     }
+    if not identifiers:
+        initial["contents"] = [
+            {"messageRenderer": {"text": {"runs": [{"text": "No results found"}]}}}
+        ]
     return "var ytInitialData = " + json.dumps(initial) + ";"
 
 

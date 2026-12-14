@@ -232,6 +232,7 @@ class HostPublicationContracts(unittest.TestCase):
                 "ha_kodi_youtube_resolve.py",
                 "kodi_fireplaces.json",
                 "ha_host_bundle.py",
+                "ha_host_ambient_media.py",
                 "ha_host_http.py",
                 "ha_host_media_intent.py",
                 "ha_host_airplay_intent.py",
