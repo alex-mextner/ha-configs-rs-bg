@@ -1,0 +1,11 @@
+# Pure order calculation; existing HA scripts own playback and show counters.
+rest_command:
+  host_ambient_media_order:
+    url: http://172.20.0.1:8787/media/ambient/order
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: >-
+      {{ {'items': items} | to_json }}
+    timeout: 5

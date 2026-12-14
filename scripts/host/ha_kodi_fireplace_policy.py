@@ -1,4 +1,5 @@
-"""Fail-closed fireplace admission and durable recording preferences/history."""
+# Copyright (c) 2026 alex-mextner
+"""Explicit media admission and durable recording preferences/history."""
 
 from __future__ import annotations
 
@@ -8,9 +9,9 @@ import os
 import re
 import stat
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 REPLAY_INTERVAL = 3600.0
 CONTENT_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 PREFERENCES = {"normal", "favorite", "exclude"}
+MAX_SHOWS = 1_000_000_000
 
 
 def _recurrence_allowed(value: Any) -> bool:
@@ -29,8 +31,27 @@ def _recurrence_allowed(value: Any) -> bool:
     )
 
 
+def user_selected(source: dict[str, Any]) -> bool:
+    """Recognize an explicit catalog choice independently of media verification."""
+    selection = source.get("selection")
+    if not isinstance(selection, dict) or selection.get("basis") != "user_selected":
+        return False
+    evidence = selection.get("evidence")
+    if (
+        not isinstance(evidence, list)
+        or not evidence
+        or any(not isinstance(item, str) or not item.strip() for item in evidence)
+    ):
+        return False
+    try:
+        date.fromisoformat(selection["requested_on"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def admitted(source: dict[str, Any]) -> bool:
-    """Require reviewed provenance and both independent recurrence assessments."""
+    """Admit explicit owner choices or independently verified recordings."""
     proof = source.get("verification")
     if not isinstance(proof, dict) or source.get("selectable", True) is not True:
         return False
@@ -41,7 +62,17 @@ def admitted(source: dict[str, Any]) -> bool:
         or type(duration) not in {int, float}
         or not math.isfinite(duration)
         or duration <= 0
-        or proof.get("status") != "approved"
+    ):
+        return False
+    # A choice is not a quality claim. Preserve all previous rejected/unknown
+    # findings and never let metadata discovery invent this separate decision.
+    return user_selected(source) or _verified(proof)
+
+
+def _verified(proof: dict[str, Any]) -> bool:
+    """Require reviewed provenance and both independent recurrence assessments."""
+    if (
+        proof.get("status") != "approved"
         or proof.get("real_recording") is not True
         or proof.get("room_visible") is not True
     ):
@@ -78,6 +109,9 @@ class SourcePolicy:
         self.history: dict[str, float] = {}
         self._reservations: dict[str, str] = {}
         self.preferences: dict[str, str] = {}
+        self.shows: dict[str, int] = {}
+        self.last_counted_attempt: dict[str, str] = {}
+        self.cycle: list[str] = []
         if not path.exists():
             return
         value = json.loads(path.read_text())
@@ -104,12 +138,60 @@ class SourcePolicy:
             error_message = "invalid_preferences"
             raise ValueError(error_message)
         self.history, self.preferences = history, preferences
+        self._load_rotation(value)
+
+    @staticmethod
+    def _valid_attempt(value: Any) -> bool:
+        try:
+            return isinstance(value, str) and str(UUID(value)) == value
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _valid_cycle(value: Any) -> bool:
+        return (
+            isinstance(value, list)
+            and all(
+                isinstance(item, str) and CONTENT_ID.fullmatch(item) for item in value
+            )
+            and len(value) == len(set(value))
+        )
+
+    def _load_rotation(self, value: dict[str, Any]) -> None:
+        shows = value.get("shows", {})
+        attempts = value.get("last_counted_attempt", {})
+        cycle = value.get("cycle", [])
+        if (
+            not isinstance(shows, dict)
+            or any(
+                not CONTENT_ID.fullmatch(content)
+                or type(count) is not int
+                or not 0 <= count <= MAX_SHOWS
+                for content, count in shows.items()
+            )
+            or not isinstance(attempts, dict)
+            or any(
+                not CONTENT_ID.fullmatch(content) or not self._valid_attempt(attempt)
+                for content, attempt in attempts.items()
+            )
+            or not self._valid_cycle(cycle)
+        ):
+            error_message = "invalid_rotation_policy"
+            raise ValueError(error_message)
+        self.shows, self.last_counted_attempt, self.cycle = shows, attempts, cycle
 
     def save(self) -> None:
         """Atomically retain both preferences and recording cooldowns."""
         self.writer(
             self.path,
-            {"version": 1, "history": self.history, "preferences": self.preferences},
+            {
+                "version": 1,
+                "history": self.history,
+                "preferences": self.preferences,
+                "shows": self.shows,
+                "last_counted_attempt": self.last_counted_attempt,
+                "cycle": self.cycle,
+            },
         )
 
     def eligible(self, source: dict[str, Any], *, cooldown: bool = True) -> bool:
@@ -120,19 +202,69 @@ class SourcePolicy:
             not cooldown or stamp is None or self.clock() - stamp >= REPLAY_INTERVAL
         )
 
-    def remember(self, content: str) -> tuple[float | None, str]:
+    def replace_cycle(self, contents: list[str]) -> None:
+        """Persist one permutation before preparing any of its recordings."""
+        if not self._valid_cycle(contents):
+            error_message = "invalid_rotation_cycle"
+            raise ValueError(error_message)
+        previous = self.cycle
+        self.cycle = list(contents)
+        try:
+            self.save()
+        except Exception:
+            self.cycle = previous
+            raise
+
+    def consume(self, content: str) -> None:
+        """Advance past an unavailable recording without inventing a show."""
+        if content in self.cycle:
+            self.replace_cycle([item for item in self.cycle if item != content])
+
+    def record_started(self, content: str, attempt: str) -> bool:
+        """Count one native-confirmed generation with atomic crash deduplication."""
+        if not CONTENT_ID.fullmatch(content) or not self._valid_attempt(attempt):
+            error_message = "invalid_native_count"
+            raise ValueError(error_message)
+        if self.last_counted_attempt.get(content) == attempt:
+            return False
+        previous_count = self.shows.get(content)
+        previous_attempt = self.last_counted_attempt.get(content)
+        self.shows[content] = min(MAX_SHOWS, (previous_count or 0) + 1)
+        self.last_counted_attempt[content] = attempt
+        try:
+            self.save()
+        except Exception:
+            for target, previous in (
+                (self.shows, previous_count),
+                (self.last_counted_attempt, previous_attempt),
+            ):
+                if previous is None:
+                    target.pop(content, None)
+                else:
+                    target[content] = previous
+            raise
+        return True
+
+    def remember(
+        self, content: str, *, consume: bool = False
+    ) -> tuple[float | None, str, list[str] | None]:
         """Reserve footage durably; retain a token for proven no-dispatch rollback."""
         previous = self.history.get(content)
         token = uuid4().hex
         self.history[content] = self.clock()
+        previous_cycle = list(self.cycle) if consume else None
+        if consume:
+            self.cycle = [item for item in self.cycle if item != content]
         self._reservations[content] = token
         try:
             self.save()
         except Exception:
             self._restore_history(content, previous)
+            if previous_cycle is not None:
+                self.cycle = previous_cycle
             self._reservations.pop(content, None)
             raise
-        return previous, token
+        return previous, token, previous_cycle
 
     def _restore_history(self, content: str, previous: float | None) -> None:
         if previous is None:
@@ -140,17 +272,22 @@ class SourcePolicy:
         else:
             self.history[content] = previous
 
-    def release(self, content: str, reservation: tuple[float | None, str]) -> None:
+    def release(
+        self, content: str, reservation: tuple[float | None, str, list[str] | None]
+    ) -> None:
         """Undo only this reservation when native Open definitely never ran."""
-        previous, token = reservation
+        previous, token, previous_cycle = reservation
         if self._reservations.get(content) != token:
             return
-        reserved = self.history.get(content)
+        reserved, reserved_cycle = self.history.get(content), self.cycle
         self._restore_history(content, previous)
+        if previous_cycle is not None:
+            self.cycle = previous_cycle
         try:
             self.save()
         except Exception:
             self._restore_history(content, reserved)
+            self.cycle = reserved_cycle
             raise
         self._reservations.pop(content, None)
 

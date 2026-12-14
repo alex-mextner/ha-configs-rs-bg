@@ -6,23 +6,30 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import html
 import http.client
+import importlib.util
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
-from collections import Counter, deque
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from typing import Any
+
+_ambient_spec = importlib.util.spec_from_file_location(
+    "ha_host_ambient_media",
+    Path(__file__).parents[1] / "host/ha_host_ambient_media.py",
+)
+ambient = importlib.util.module_from_spec(_ambient_spec)
+_ambient_spec.loader.exec_module(ambient)
 
 PAGE_BYTES = 4 * 1024**2
 TOTAL_BYTES = 64 * 1024**2
@@ -71,52 +78,20 @@ CANDIDATE_FIELDS = set(REFRESH_FIELDS) | {
     "reasons",
     "verification",
 }
-QUERIES = (
-    "real fireplace room no loop camera recording",
-    "English pub fireplace real fire no music",
-    "cabin fireplace full room real recording",
-)
-# Captured from the approved recordings; see docs/fireplace-discovery.md.
-CHANNELS = ("UCZpe0xr8vHFKI7JgPH29xGg", "UCflxoE14C6zalJV8s4UXJJA")
+QUERIES = ambient.FIREPLACES.queries
+CHANNELS = ambient.FIREPLACES.channels
 
 
-def mapping(value: Any) -> dict[str, Any]:
-    """Treat unrecognized public page containers as absent metadata."""
-    return value if isinstance(value, dict) else {}
+mapping = ambient.mapping
 
 
-def objects(value: Any) -> Iterator[dict[str, Any]]:
-    """Visit objects in the provider's order without evaluating page code."""
-    pending = deque([value])
-    while pending:
-        item = pending.popleft()
-        if isinstance(item, dict):
-            yield item
-            pending.extend(item.values())
-        elif isinstance(item, list):
-            pending.extend(item)
+objects = ambient.objects
 
 
-def embedded(page: str, marker: str) -> dict[str, Any]:
-    """Read an observed YouTube JSON assignment with the standard JSON parser."""
-    position = page.find(marker)
-    if position < 0:
-        return {}
-    value, _ = json.JSONDecoder().raw_decode(page[position + len(marker) :])
-    return mapping(value)
+embedded = ambient.embedded
 
 
-def creator_discloses_ai(initial: dict[str, Any]) -> bool:
-    """Detect explicit disclosure panels, independently of promotional titles."""
-    for obj in objects(initial):
-        section = mapping(obj.get("howThisWasMadeSectionViewModel"))
-        header = mapping(section.get("bodyHeader")).get("content", "")
-        if isinstance(header, str) and header.casefold() in {
-            "made with ai",
-            "altered or synthetic content",
-        }:
-            return True
-    return False
+creator_discloses_ai = ambient.creator_discloses_ai
 
 
 def disclosure_metadata_present(initial: dict[str, Any]) -> bool:
@@ -128,19 +103,7 @@ def disclosure_metadata_present(initial: dict[str, Any]) -> bool:
     )
 
 
-def duration_seconds(details: dict[str, Any]) -> int:
-    """Reject changed metadata types rather than silently treating them as zero."""
-    raw = details.get("lengthSeconds")
-    if raw is None or raw == "":
-        return 0
-    if type(raw) not in {str, int}:
-        message = "Unexpected duration metadata type"
-        raise ValueError(message)
-    duration = int(raw)
-    if duration < 0:
-        message = "Negative duration metadata"
-        raise ValueError(message)
-    return duration
+duration_seconds = ambient.duration_seconds
 
 
 def candidate_from_metadata(
@@ -334,56 +297,15 @@ class PublicMetadata:
         return raw.decode("utf-8", errors="replace")
 
 
-def result_items(initial: dict[str, Any], origin: str) -> list[dict[str, str]]:
-    """Extract bounded public search records in both current page layouts."""
-    found = {}
-    for obj in objects(initial):
-        video = mapping(obj.get("videoRenderer"))
-        lockup = mapping(obj.get("lockupViewModel"))
-        ident = video.get("videoId") or lockup.get("contentId") or ""
-        if not isinstance(ident, str) or not VIDEO_ID.fullmatch(ident):
-            continue
-        title = "".join(
-            run.get("text", "") for run in mapping(video.get("title")).get("runs", [])
-        )
-        metadata = mapping(
-            mapping(lockup.get("metadata")).get("lockupMetadataViewModel")
-        )
-        title = title or mapping(metadata.get("title")).get("content", ident)
-        found.setdefault(ident, {"id": ident, "title": title, "origin": origin})
-    return list(found.values())[:12]
+result_items = ambient.result_items
 
 
 def index_sources() -> list[str]:
-    """Read verified operators and the same three comparable-room searches."""
-    feeds = [
-        "https://www.youtube.com/feeds/videos.xml?channel_id=" + channel
-        for channel in CHANNELS
-    ]
-    searches = [
-        "https://www.youtube.com/results?hl=en&search_query=" + urllib.parse.quote(q)
-        for q in QUERIES
-    ]
-    return feeds + searches
+    """Use the shared fireplace profile's fixed feeds and comparable-room queries."""
+    return ambient.index_sources(ambient.FIREPLACES)
 
 
-def scan_index(body: str, url: str) -> list[dict[str, str]]:
-    """Parse public RSS or search metadata as data, never as executable HTML."""
-    if "/feeds/" not in url:
-        return result_items(embedded(body, "ytInitialData = "), url)
-    entries = []
-    for entry in re.findall(r"<entry>(.*?)</entry>", body, flags=re.DOTALL):
-        ident = re.search(r"<yt:videoId>([A-Za-z0-9_-]{11})</yt:videoId>", entry)
-        title = re.search(r"<title>(.*?)</title>", entry, flags=re.DOTALL)
-        if ident:
-            entries.append(
-                {
-                    "id": ident[1],
-                    "title": html.unescape(title[1]) if title else ident[1],
-                    "origin": url,
-                }
-            )
-    return entries[:12]
+scan_index = ambient.scan_index
 
 
 def inspect_candidate(
@@ -431,21 +353,13 @@ def retry_items(rows: list[dict[str, Any]], known: set[str]) -> list[dict[str, s
 def select_unseen(
     groups: list[list[dict[str, str]]], known: set[str]
 ) -> list[dict[str, str]]:
-    """Take one new ID per origin each round, skipping known/shared IDs for free."""
-    pending = deque(iter(group) for group in groups)
-    seen, selected = set(known), []
-    while pending and len(selected) < MAX_NEW:
-        origin = pending.popleft()
-        item = next((item for item in origin if item["id"] not in seen), None)
-        if item is None:
-            continue
-        selected.append(item)
-        seen.add(item["id"])
-        pending.append(origin)
-    return selected
+    """Retain the existing API while sharing discovery's fair novelty rule."""
+    return ambient.select_unseen(groups, known, limit=MAX_NEW)
 
 
-def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
+def discover(
+    previous: dict[str, Any], known: set[str], *, seeds: tuple[str, ...] = ()
+) -> dict[str, Any]:
     """Inspect six new recordings plus three oldest incomplete metadata records."""
     client = PublicMetadata()
     rows = history_rows(previous)
@@ -459,7 +373,26 @@ def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
                 indexed.setdefault(item["id"], item)
         except METADATA_ERRORS as exc:
             errors.append({"url": url, "error_class": type(exc).__name__})
-    unseen = select_unseen(groups, existing | known)
+            groups.append([])
+    cursor = ambient.cursor_value(
+        mapping(previous.get("last_run")).get("query_cursor"), len(groups)
+    )
+    seeded = ambient.select_unseen(
+        [
+            [
+                {"id": ident, "title": ident, "origin": "owner_reference"}
+                for ident in seeds
+            ]
+        ],
+        existing | known,
+        limit=MAX_NEW,
+    )
+    unseen = seeded + ambient.select_unseen(
+        groups,
+        existing | known | {item["id"] for item in seeded},
+        limit=MAX_NEW - len(seeded),
+        cursor=cursor,
+    )
     retry = retry_items(rows, known)
     found = [inspect_candidate(client, item, errors) for item in unseen]
     refreshed = [inspect_candidate(client, item, errors) for item in retry]
@@ -472,7 +405,8 @@ def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
         "metadata_retries": len(refreshed),
         "bytes_downloaded": client.bytes,
         "full_media_downloaded": False,
-        "status": "completed" if indexed or retry else "blocked",
+        "status": "completed" if indexed or retry or found else "blocked",
+        "query_cursor": (cursor + 1) % len(groups) if groups else 0,
         "errors": errors,
     }
     return queue
@@ -485,24 +419,51 @@ def main() -> int:
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    previous = json.loads(args.previous.read_text()) if args.previous.exists() else {}
-    catalog = json.loads(args.catalog.read_text())
-    known = {obj["youtube_id"] for obj in objects(catalog) if obj.get("youtube_id")}
-    queue = discover(previous, known)
-    raw = json.dumps(queue, ensure_ascii=False, indent=2) + "\n"
-    if len(raw.encode()) > QUEUE_BYTES:
-        message = "Candidate history exceeds 2 MiB; retain it unchanged"
-        raise ValueError(message)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(raw)
-    args.output.chmod(0o600)
     descriptor, log_path = tempfile.mkstemp(
-        prefix="discovery-", suffix=".log", dir=args.output.parent
+        prefix="fireplace-discovery-", suffix=".log", dir="/tmp"
     )
+    started_at = time.monotonic()
     with os.fdopen(descriptor, "w") as stream:
-        stream.write(json.dumps(queue["last_run"]) + "\n")
-    sys.stdout.write(json.dumps({**queue["last_run"], "autolog": log_path}) + "\n")
-    return int(queue["last_run"]["status"] == "blocked")
+        start = {
+            "stage": "start",
+            "at": datetime.now(UTC).isoformat(),
+            "autolog": log_path,
+        }
+        sys.stderr.write(json.dumps(start) + "\n")
+        stream.write(json.dumps(start) + "\n")
+        stream.flush()
+        try:
+            previous = (
+                json.loads(args.previous.read_text()) if args.previous.exists() else {}
+            )
+            catalog = json.loads(args.catalog.read_text())
+            known = {
+                obj["youtube_id"] for obj in objects(catalog) if obj.get("youtube_id")
+            }
+            queue = discover(previous, known, seeds=ambient.FIREPLACES.seeds)
+            raw = json.dumps(queue, ensure_ascii=False, indent=2) + "\n"
+            if len(raw.encode()) > QUEUE_BYTES:
+                message = "Candidate history exceeds 2 MiB; retain it unchanged"
+                raise ValueError(message)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(raw)
+            args.output.chmod(0o600)
+            code = int(queue["last_run"]["status"] == "blocked")
+            receipt = {**queue["last_run"], "stage": "complete"}
+        except METADATA_ERRORS as error:
+            code = 1
+            receipt = {"stage": "failed", "error_class": type(error).__name__}
+        receipt.update(
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "returncode": code,
+                "elapsed_ms": round((time.monotonic() - started_at) * 1000),
+                "autolog": log_path,
+            }
+        )
+        stream.write(json.dumps(receipt) + "\n")
+        sys.stdout.write(json.dumps(receipt) + "\n")
+    return code
 
 
 if __name__ == "__main__":

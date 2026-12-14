@@ -1,0 +1,45 @@
+{
+  "checked_at": "2026-12-06T17:30:01.603142+00:00",
+  "resolver_sha256": "7df0ca1ee4efbaf99d30a955bd76d7d2117d2ff37867d939fd89d25e96cb8b9e",
+  "provider_sha256": {
+    "innertube.py": "0ca6d70df0742b8df3ea8e9c1b16415413e4bcf35a9052eb9c3a5233d0107987",
+    "dash.py": "8b9e8b73e4c2283ecd3d4f3d55def29a0224802ccee2caec5345abadf680f1ab"
+  },
+  "results": [
+    {
+      "video_id": "WEwmnDa2s9k",
+      "status": "prepared",
+      "title": "🍂 Autumn Fireplace Ambience | Slow Café Jazz Piano Trio & Crackling Fire for Cozy Fall Evenings",
+      "width": 1920,
+      "height": 1080,
+      "manifest_sha256": "785195bd455ee8b558d9adf39e5eb9ecf3bca93577a01a6125234c9f00c818b1",
+      "elapsed_seconds": 0.607,
+      "duration_seconds": 42897,
+      "is_live": false
+    },
+    {
+      "video_id": "q87NJ-696WM",
+      "status": "prepared",
+      "title": "Autumn Fireplace Jazz | Cozy Crackling Fire Ambience",
+      "width": 1920,
+      "height": 1080,
+      "manifest_sha256": "72e9e01834a8926d826b18fe7ec8b620a560b526434be8aff3176fbf53fcaca5",
+      "elapsed_seconds": 0.787,
+      "duration_seconds": 7776,
+      "is_live": false
+    },
+    {
+      "video_id": "nHLrPFCkhN4",
+      "status": "prepared",
+      "title": "Камин и блюз — зимний вечер у огня | Тепло, покой и уютная музыка",
+      "width": 1920,
+      "height": 1080,
+      "manifest_sha256": "2d79b0d144d06dd7a834c38d9dcfe0cf5b9bfe2f914199f248f002d5f79d0fef",
+      "elapsed_seconds": 0.409,
+      "duration_seconds": 3154,
+      "is_live": false
+    }
+  ],
+  "native_playback_changed": false,
+  "live_generation_changed": false
+}

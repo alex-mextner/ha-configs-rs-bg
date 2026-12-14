@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Cold source preparation remains bounded without a premature rejection."""
 
 from __future__ import annotations
@@ -96,11 +97,19 @@ class PreparationBudgetCases(fixtures.FixtureBase):
             }
         return result
 
-    def controller(self, *, count: int = 1, **options: Any) -> Any:
+    def controller(
+        self,
+        *,
+        count: int = 1,
+        sources: list[dict[str, Any]] | None = None,
+        **options: Any,
+    ) -> Any:
         controller = fixtures.fireplace.FireplaceController(
             self.kodi.rpc,
             self.root / "owner.json",
-            sources=[
+            sources=sources
+            if sources is not None
+            else [
                 fixtures.reviewed(
                     {
                         "id": "youtube-" + str(index),
@@ -169,6 +178,65 @@ class PreparationBudgetCases(fixtures.FixtureBase):
         self.assertEqual("youtube-1", proof["source_id"])
         self.assertEqual(2, len(self.processes))
         self.assertGreater(self.clock.now, 185.0)
+        self.assertLess(self.clock.now, 200.0)
+
+    def preferred_online_with_local(self, digest: str) -> list[dict[str, Any]]:
+        """Mix the actual preferred-source policy with a real verified local file."""
+        sources = [
+            fixtures.reviewed(
+                {
+                    "id": f"youtube-{index}",
+                    "kind": "youtube",
+                    "youtube_id": f"abcdefghij{index}",
+                    "selection": {
+                        "basis": "user_selected",
+                        "requested_on": "2026-12-06",
+                        "evidence": ["Explicitly selected reference"],
+                    },
+                }
+            )
+            for index in range(3)
+        ]
+        sources.append(
+            fixtures.reviewed(
+                {
+                    "id": "local-fallback",
+                    "kind": "local",
+                    "path": str(self.media),
+                    "sha256": digest,
+                }
+            )
+        )
+        return sources
+
+    def test_preferred_online_timeouts_leave_a_usable_local_fallback_budget(
+        self,
+    ) -> None:
+        self.delays = [None, None, None]
+        controller = self.controller(sources=self.preferred_online_with_local(self.sha))
+        self.assertEqual(
+            [row["kind"] for row in controller._candidates()],
+            ["youtube"] * 3 + ["local"],
+        )
+        proof = self.assert_playing_once(controller, "preferred-online-outage")
+        self.assertEqual("local-fallback", proof["source_id"])
+        self.assertLess(self.clock.now, 200.0)
+        self.assertGreater(self.clock.now, 145.0)
+
+    def test_failed_local_fallback_returns_to_untried_online_source(self) -> None:
+        self.delays = [None, None, 2.0]
+        sources = self.preferred_online_with_local("0" * 64)
+        controller = self.controller(sources=sources)
+        local_resolver = fixtures.fireplace._rotation.resolve_local
+        with patch.object(
+            fixtures.fireplace._rotation, "resolve_local", wraps=local_resolver
+        ) as local:
+            proof = self.assert_playing_once(
+                controller, "online-after-local-unavailable"
+            )
+        self.assertEqual(1, local.call_count)
+        self.assertEqual("youtube-2", proof["source_id"])
+        self.assertEqual(len(self.processes), 3)
         self.assertLess(self.clock.now, 200.0)
 
     def test_preparation_exhaustion_reports_timeout_without_opening(self) -> None:
