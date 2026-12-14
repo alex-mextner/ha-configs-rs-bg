@@ -1,0 +1,11 @@
+{
+  "schema": "quiet-ambient-release-pins/v1",
+  "state": "prepared-unreleased",
+  "commit": "4875858e06c70b2c5969b9b6252ae8b8014ed167",
+  "artifact_sha256": "f8a1847bdc4221a5e1d00f514b6c5cecaa7424f947a761ad7f873ba9c011f58a",
+  "operator_sha256": "2dd7e05f071f817e09a67ea6c8e4f78ef5759ede07ee4a698a3089c6dc9f65b9",
+  "ambient_helper_sha256": null,
+  "ambient_plan_sha256": null,
+  "native_review_receipts": [],
+  "pending": "Final independent native reviews of the helper and operator; metadata binding only after actual CLEAN verdicts."
+}
