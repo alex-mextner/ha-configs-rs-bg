@@ -53,6 +53,7 @@ MIN_LICENSE_BYTES = 100
 HOST_MODULES = (
     "ha-host-actions.py",
     "ha_host_bundle.py",
+    "ha_host_ambient_media.py",
     "ha_host_dnsmasq.py",
     "ha_host_audit.py",
     "ha_host_media.py",
@@ -89,6 +90,10 @@ EXTRA_SOURCE = {
     "LICENSE",
     "requirements/kodi-phone-host.txt",
     "packages/living_room_fireplace.yaml",
+    "packages/ambient_media.yaml",
+    "scripts/ha/morskie_svinki_na_proektore.json",
+    "tests/fireplace_media/fixtures/guinea-pig-playback-before.json",
+    "scripts/host/guinea_pig_discover.py",
     "docs/kodi-phone-casting.md",
     "docs/kodi-phone-favourite.json",
     "scripts/ci/phone_runtime_artifact.py",

@@ -20,6 +20,7 @@ WRITABLE_BY_OTHERS = 0o022
 # These standalone core modules intentionally load each other by explicit file
 # specs. Validate their whole direct closure before the first spec can execute.
 FIREPLACE_SPECS = (
+    "ha_host_ambient_media",
     "ha_kodi_fireplace",
     "ha_kodi_fireplace_rotation",
     "ha_kodi_fireplace_events",
