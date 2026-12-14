@@ -1,0 +1,147 @@
+{
+  "alias": "Морские свинки на проекторе",
+  "description": "Включает проектор и Kodi и ставит в очередь все видео из todo.morskie_svinki в взвешенно-случайном порядке: вес = 1/(1+показы)^1.5, перестановка Эфраимидиса–Спиракиса (ключ = ln(u)·(1+показы)^1.5, по убыванию). Редко показанные чаще оказываются в начале. Показы считает автоматизация «Морские свинки — счётчик показов».",
+  "icon": "mdi:rodent",
+  "mode": "single",
+  "sequence": [
+    {
+      "action": "todo.get_items",
+      "target": {
+        "entity_id": "todo.morskie_svinki"
+      },
+      "data": {
+        "status": "needs_action"
+      },
+      "response_variable": "pigs"
+    },
+    {
+      "variables": {
+        "ambient_candidates": "{% set ns = namespace(e=[]) %}{% for i in pigs['todo.morskie_svinki']['items'] %}{% set d = i.description or '' %}{% set m = d | regex_findall('youtube:([A-Za-z0-9_-]{11})') %}{% if m %}{% set n = (d | regex_findall('shows: *([0-9]+)') | first | default(0)) | int %}{% set ns.e = ns.e + [{'id': m[0], 'n': n}] %}{% endif %}{% endfor %}{{ ns.e }}"
+      }
+    },
+    {
+      "action": "rest_command.host_ambient_media_order",
+      "data": {
+        "items": "{{ ambient_candidates }}"
+      },
+      "response_variable": "ambient_order"
+    },
+    {
+      "if": "{{ ambient_order.status | default(0) != 200 or ambient_order.content is not mapping or ambient_order.content.get('ok') is not true or ambient_order.content.get('protocol') != 1 or ambient_order.content.get('order') is not sequence or ambient_order.content.get('order') is string }}",
+      "then": [
+        {
+          "stop": "Не удалось подготовить порядок морских свинок",
+          "error": true
+        }
+      ]
+    },
+    {
+      "variables": {
+        "entries": "{{ ambient_order.content.get('order') }}",
+        "files": "{% set ns = namespace(f=[]) %}{% for e in entries %}{% set ns.f = ns.f + [{'file': 'plugin://plugin.video.youtube/play/?video_id=' ~ e.id}] %}{% endfor %}{{ ns.f }}"
+      }
+    },
+    {
+      "if": "{{ files | count == 0 }}",
+      "then": [
+        {
+          "stop": "Список морских свинок пуст",
+          "error": true
+        }
+      ]
+    },
+    {
+      "action": "script.projector_start_for_playback",
+      "response_variable": "projector_start"
+    },
+    {
+      "if": "{{ projector_start.ready | default(false) is not sameas true }}",
+      "then": [
+        {
+          "stop": "Проектор не включился",
+          "error": true
+        }
+      ]
+    },
+    {
+      "wait_template": "{{ is_state('binary_sensor.projector_hdmi_connected', 'on') and states('media_player.home') in ['on', 'idle', 'paused', 'playing'] }}",
+      "timeout": "00:02:00",
+      "continue_on_timeout": true
+    },
+    {
+      "if": "{{ not wait.completed }}",
+      "then": [
+        {
+          "stop": "Kodi на проекторе не запустился",
+          "error": true
+        }
+      ]
+    },
+    {
+      "if": "{{ states('media_player.home') in ['playing', 'paused'] }}",
+      "then": [
+        {
+          "action": "media_player.media_stop",
+          "target": {
+            "entity_id": "media_player.home"
+          }
+        },
+        {
+          "wait_template": "{{ states('media_player.home') not in ['playing', 'paused'] }}",
+          "timeout": "00:00:10",
+          "continue_on_timeout": true
+        },
+        {
+          "delay": "00:00:01"
+        }
+      ]
+    },
+    {
+      "action": "kodi.call_method",
+      "target": {
+        "entity_id": "media_player.home"
+      },
+      "data": {
+        "method": "Playlist.Clear",
+        "playlistid": 1
+      }
+    },
+    {
+      "action": "kodi.call_method",
+      "target": {
+        "entity_id": "media_player.home"
+      },
+      "data": {
+        "method": "Playlist.Add",
+        "playlistid": 1,
+        "item": "{{ files }}"
+      }
+    },
+    {
+      "action": "kodi.call_method",
+      "target": {
+        "entity_id": "media_player.home"
+      },
+      "data": {
+        "method": "Player.Open",
+        "item": {
+          "playlistid": 1,
+          "position": 0
+        },
+        "options": {
+          "shuffled": false,
+          "repeat": "all"
+        }
+      }
+    },
+    {
+      "variables": {
+        "order_out": "{{ {'order': entries} }}"
+      }
+    },
+    {
+      "stop": "ok",
+      "response_variable": "order_out"
+    }
+  ]
+}

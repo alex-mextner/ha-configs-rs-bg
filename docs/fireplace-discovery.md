@@ -112,3 +112,5 @@ retain previously captured metadata, and malformed manual rows are preserved
 without being fetched or blocking publication of a new candidate. These controls
 prove queue behavior; they do not prove the authenticity or loop period of any
 recording.
+
+Shared source parsing, query rotation and the real guinea-pig consumer are documented in [Shared household media selection](ambient-media-selection.md).

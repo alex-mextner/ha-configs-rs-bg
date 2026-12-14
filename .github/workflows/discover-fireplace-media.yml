@@ -9,12 +9,18 @@ on:
     paths:
       - .github/workflows/discover-fireplace-media.yml
       - scripts/ci/discover_fireplace_media.py
+      - scripts/host/ha_host_ambient_media.py
+      - scripts/host/guinea_pig_discover.py
+      - tests/fireplace_media/test_shared_discovery.py
       - tests/fireplace_media/test_discover_fireplace_media.py
 
   pull_request:
     paths:
       - .github/workflows/discover-fireplace-media.yml
       - scripts/ci/discover_fireplace_media.py
+      - scripts/host/ha_host_ambient_media.py
+      - scripts/host/guinea_pig_discover.py
+      - tests/fireplace_media/test_shared_discovery.py
       - tests/fireplace_media/test_discover_fireplace_media.py
 
 permissions:
@@ -33,7 +39,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Check candidate-only policy and history preservation
-        run: python3 -m unittest discover -s tests/fireplace_media -p test_discover_fireplace_media.py -v
+        run: |
+          python3 -m unittest discover -s tests/fireplace_media -p test_discover_fireplace_media.py -v
+          python3 -m unittest discover -s tests/fireplace_media -p test_shared_discovery.py -v
 
   discover:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -90,9 +98,16 @@ jobs:
           path: |
             ${{ runner.temp }}/fireplace-discovery/fireplace-candidates.json
             ${{ runner.temp }}/fireplace-discovery/queue-base.json
-            ${{ runner.temp }}/fireplace-discovery/*.log
           retention-days: 30
           if-no-files-found: error
+      - name: Keep private discovery logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fireplace-discovery-logs-${{ github.run_id }}
+          path: /tmp/fireplace-discovery-*.log
+          retention-days: 30
+          if-no-files-found: warn
 
   preserve:
     needs: discover

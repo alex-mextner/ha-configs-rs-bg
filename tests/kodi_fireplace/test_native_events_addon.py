@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Exercise real native callback correlation against private receipt fixtures."""
 
 from __future__ import annotations
@@ -8,6 +9,7 @@ import json
 import logging
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -39,7 +41,10 @@ def load_service() -> types.ModuleType:
     path = ROOT / "scripts/host/kodi/service.ha.fireplace/service.py"
     spec = importlib.util.spec_from_file_location("native_fireplace_service", path)
     module = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {"xbmc": types.SimpleNamespace(Player=NativePlayer)}):
+    with patch.dict(
+        sys.modules,
+        {"xbmc": types.SimpleNamespace(Player=NativePlayer, Monitor=object)},
+    ):
         spec.loader.exec_module(module)
     return module
 
@@ -165,6 +170,67 @@ class CallbackTests(unittest.TestCase):
         self.assertEqual(
             [event["event"] for event in self.sent], ["started", "replaced"]
         )
+
+
+class ListenerProtocolTests(unittest.TestCase):
+    """Require fresh nonce files and the exact native notification contract."""
+
+    def setUp(self) -> None:
+        self.module = load_service()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config = Path(self.temp.name)
+        self.sent = []
+        self.monitor = self.module.ListenerReadiness(self.config, self.sent.append)
+        self.challenge = self.config / "fireplace-listener-challenge.json"
+
+    def probe(self, *, expired: bool = False) -> None:
+        now = time.monotonic()
+        self.challenge.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "challenge": "a" * 32,
+                    "issued_monotonic": now - (5 if expired else 0),
+                    "deadline_monotonic": now + (-1 if expired else 1),
+                }
+            )
+        )
+
+    def test_cold_listener_responds_once_to_the_current_fresh_probe(self) -> None:
+        self.probe()
+        self.monitor.announce()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["action"], "listener_ready")
+        self.assertEqual(self.sent[0]["challenge"], "a" * 32)
+        self.assertNotIn("event", self.sent[0])
+
+    def test_absent_expired_malformed_or_oversized_probe_never_announces(self) -> None:
+        self.monitor.announce()
+        self.probe(expired=True)
+        self.monitor.announce()
+        self.challenge.write_text('{"challenge": "not-complete"}')
+        self.monitor.announce()
+        self.challenge.write_text("x" * (self.module.READINESS_MAX_BYTES + 1))
+        self.monitor.announce()
+        self.assertEqual(self.sent, [])
+
+    def test_only_exact_native_message_and_matching_nonce_can_announce(self) -> None:
+        self.probe()
+        correct = json.dumps({"challenge": "a" * 32})
+        self.monitor.onNotification("other", "Other.listener-ready", correct)
+        self.monitor.onNotification("ha-fireplace-host", "Other.other", correct)
+        self.monitor.onNotification(
+            "ha-fireplace-host",
+            "Other.listener-ready",
+            json.dumps({"challenge": "b" * 32}),
+        )
+        self.monitor.onNotification("ha-fireplace-host", "Other.listener-ready", "{}")
+        self.assertEqual(self.sent, [])
+        self.monitor.onNotification(
+            "ha-fireplace-host", "Other.listener-ready", correct
+        )
+        self.assertEqual(len(self.sent), 1)
 
 
 class NativeCallbackControllerTests(fixtures.FixtureBase):
