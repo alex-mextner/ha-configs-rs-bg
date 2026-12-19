@@ -26,7 +26,7 @@ jobs:
           node --test tests/test_rutracker_add_cards.cjs
           tests/test_media_session_card.cjs
           tests/living_room_keyboard/test_session.mjs
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.14"
       - name: Run maintained regressions and offline web bridge tests
