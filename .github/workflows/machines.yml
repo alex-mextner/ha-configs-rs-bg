@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.0.2
+      - uses: actions/checkout@v7.0.1
       - name: Test HA Core update notice provisioning
         run: python3 -m unittest discover -s tests/ha_core_update -v
       - name: make test-machines
