@@ -51,7 +51,7 @@ jobs:
           python3 - <<'PY'
           import base64, json, os, pathlib, subprocess
           repo = os.environ["GITHUB_REPOSITORY"]
-          assert repo == "alex-mextner/ha-configs-rs-bg-spomenik"
+          assert repo == "alex-mextner/ha-configs-rs-bg"
           branch = "automation/fireplace-candidates"
           limit = 2 * 1024**2
           def api(endpoint):
@@ -112,7 +112,7 @@ jobs:
           python3 - <<'PY'
           import base64, json, os, pathlib, re, subprocess
           repo = os.environ["GITHUB_REPOSITORY"]
-          assert repo == "alex-mextner/ha-configs-rs-bg-spomenik"
+          assert repo == "alex-mextner/ha-configs-rs-bg"
           branch = "automation/fireplace-candidates"
           limit = 2 * 1024**2
           proof_fields = {"real_recording", "room_visible", "video_loop_seconds", "audio_loop_seconds"}
