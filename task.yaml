@@ -1,4 +1,4 @@
 version: 1
 backend: github-issues
 github:
-  repo: alex-mextner/ha-configs-rs-bg-spomenik
+  repo: alex-mextner/ha-configs-rs-bg

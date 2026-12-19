@@ -438,7 +438,7 @@ def workflow_python(step_name: str) -> str:
 class GitHubQueueFixture:
     """Model only documented metadata/blob reads and guarded queue writes."""
 
-    repo = "alex-mextner/ha-configs-rs-bg-spomenik"
+    repo = "alex-mextner/ha-configs-rs-bg"
     head = "a" * 40
     blob = "e" * 40
 
