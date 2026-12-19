@@ -68,7 +68,7 @@ jobs:
             --workdir /repo \
             ghcr.io/home-assistant/home-assistant:2026.9.3 \
             -m unittest discover -s tests/evening_scene -v
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: evening-schema-${{ github.run_id }}-${{ github.run_attempt }}

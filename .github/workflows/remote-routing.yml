@@ -40,7 +40,7 @@ jobs:
           git submodule update --init --recursive submodules/home-generative-agent
           python3 -m pip install uv
           make test-regressions PYTHON_BIN=python3.14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: remote-maintained-${{ github.run_id }}-${{ github.run_attempt }}
@@ -126,7 +126,7 @@ jobs:
             tests/test_rutracker_compatibility.py \
             tests/test_health_watchdog.py \
             tests/test_legacy_helper_contracts.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: remote-routing-${{ github.run_id }}-${{ github.run_attempt }}

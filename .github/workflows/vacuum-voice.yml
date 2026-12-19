@@ -42,7 +42,7 @@ jobs:
           node --test tests/vacuum_control_card_test.mjs tests/vacuum_map_geometry_test.mjs
           python3 tests/test_vacuum_frontend_setup.py
           PYTHONPATH="$PWD" python3 -m unittest discover -s tests -p 'test_vacuum_voice*.py' -v
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: vacuum-voice-${{ github.run_id }}-${{ github.run_attempt }}
@@ -80,7 +80,7 @@ jobs:
         run: node tests/vacuum_control_browser.cjs
       - name: Save synthetic screenshots and exact source provenance
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: vacuum-control-browser-evidence
           path: |

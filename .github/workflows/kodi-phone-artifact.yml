@@ -54,7 +54,7 @@ jobs:
           for task_log in /tmp/phone-runtime-artifact-*.log; do
             if [ -f "$task_log" ]; then cp "$task_log" .ci/phone/host/; fi
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: phone-host-${{ github.run_id }}-${{ github.run_attempt }}
@@ -95,7 +95,7 @@ jobs:
           for task_log in /tmp/phone-runtime-artifact-*.log; do
             if [ -f "$task_log" ]; then cp "$task_log" .ci/phone/ha/; fi
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: phone-ha-${{ github.run_id }}-${{ github.run_attempt }}
@@ -125,7 +125,7 @@ jobs:
           path: .ci/phone-evidence/ha
       - name: Verify both receipts and package every runtime dependency
         run: python3 scripts/ci/phone_runtime_artifact.py package --evidence .ci/phone-evidence --out .ci/phone-dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: phone-runtime-${{ env.PHONE_SOURCE_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -133,7 +133,7 @@ jobs:
             .ci/phone-dist/artifact-receipt.json
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: phone-packaging-log-${{ github.run_id }}-${{ github.run_attempt }}
