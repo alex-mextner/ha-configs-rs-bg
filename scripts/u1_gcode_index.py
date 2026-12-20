@@ -1,1 +1,0 @@
-../3d-cli/integrations/homeassistant/scripts/u1_gcode_index.py

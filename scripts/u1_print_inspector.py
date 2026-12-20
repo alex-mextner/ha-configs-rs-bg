@@ -1,1 +1,0 @@
-../3d-cli/integrations/homeassistant/scripts/u1_print_inspector.py
