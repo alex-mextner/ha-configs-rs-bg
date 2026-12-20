@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import (
     ParseResult,
-    parse_qs,
     urlencode,
     urljoin,
     urlparse,
@@ -38,6 +37,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
 
+from . import unified_input as _unified_input
 from .authentication import (
     SessionReadError,
     async_read_request_session,
@@ -67,9 +67,17 @@ from .const import (
     SOURCE_NO_WRITE_ERRORS,
     SOURCE_RECOVERY_FIELDS,
 )
+from .piratebay import combined_search
 from .transmission_snapshot import async_setup_snapshot_services, creation_hash
+from .unified_input import Callbacks, InputError, async_setup_unified_services
 
 _LOGGER = logging.getLogger(__name__)
+
+_add_parameters = _unified_input.add_parameters
+_labels = _unified_input.normalize_labels
+_direct_topic_id = _unified_input.direct_topic_id
+_topic_id_from_text = _unified_input.topic_id_from_text
+_topic_id_from_url = _unified_input.topic_id_from_url
 
 CONF_COOKIES_FILE = "cookies_file"
 CONF_RUTRACKER_URL = "rutracker_url"
@@ -113,6 +121,7 @@ CONFIG_SCHEMA = vol.Schema(
                 ): cv.string,
                 vol.Optional(CONF_USER_AGENT, default=DEFAULT_USER_AGENT): cv.string,
                 vol.Optional(CONF_ENV_FILE, default="/config/.env"): cv.string,
+                vol.Optional("piratebay_enabled", default=True): cv.boolean,
                 vol.Optional(CONF_HOST_LOGIN_URL, default=""): cv.string,
                 vol.Optional(CONF_HOST_ACTIONS_TOKEN, default=""): cv.string,
                 vol.Optional(CONF_MEDIA_BRIDGE_URL, default=""): cv.string,
@@ -379,10 +388,38 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.ONLY,
     )
     async_setup_snapshot_services(hass)
+
+    async def prepare_topic(selection: dict) -> dict:
+        try:
+            await _fetch_add_selection(hass, async_get_clientsession(hass), selection)
+        except TrackerRequestError as error:
+            raise InputError(error.code) from None
+        return selection
+
+    async def add_prepared(call: ServiceCall, selection: dict) -> dict:
+        return await _handle_add(hass, call, selection_override=selection)
+
+    async_setup_unified_services(
+        hass, Callbacks(handle_search, add_prepared, prepare_topic)
+    )
     return True
 
 
 async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    """Search enabled providers without sharing credentials between origins."""
+    if (
+        hass.data[DOMAIN]["config"].get("piratebay_enabled", False)
+        and call.data["verify_mode"] != VERIFY_TRANSMISSION
+    ):
+        return await combined_search(
+            hass, call, _handle_rutracker_search, async_get_clientsession(hass)
+        )
+    return await _handle_rutracker_search(hass, call)
+
+
+async def _handle_rutracker_search(
+    hass: HomeAssistant, call: ServiceCall
+) -> dict[str, Any]:
     query = call.data["query"].strip()
     if call.data["verify_mode"] == VERIFY_TRANSMISSION:
         return _response(
@@ -642,12 +679,10 @@ def _source_creation_lock(
     return locks.setdefault(key, asyncio.Lock())
 
 
-async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
-    cfg = hass.data[DOMAIN]["config"]
-    selection = _resolve_add_selection(hass, call.data)
-    if "error" in selection:
-        return {"ok": False, **selection}
-    session = async_get_clientsession(hass)
+async def _fetch_selected_topic(
+    hass: HomeAssistant, session: aiohttp.ClientSession, selection: dict
+) -> dict | None:
+    """Resolve a selected topic while retaining the existing typed failure response."""
     if selection["topic_id"] and not selection["magnet"]:
         try:
             await _fetch_add_selection(hass, session, selection)
@@ -657,6 +692,24 @@ async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
                 "error_code": error.code,
                 "error": _tracker_error_message(error),
             }
+    return None
+
+
+async def _handle_add(
+    hass: HomeAssistant, call: ServiceCall, *, selection_override: dict | None = None
+) -> dict[str, Any]:
+    cfg = hass.data[DOMAIN]["config"]
+    selection = (
+        selection_override
+        if selection_override is not None
+        else _resolve_add_selection(hass, call.data)
+    )
+    if "error" in selection:
+        return {"ok": False, **selection}
+    session = async_get_clientsession(hass)
+    fetch_error = await _fetch_selected_topic(hass, session, selection)
+    if fetch_error:
+        return fetch_error
     identity = {key: selection[key] for key in ("result_id", "topic_id")}
     if not selection["magnet"].startswith("magnet:?xt=urn:btih:"):
         return {
@@ -720,7 +773,7 @@ def _resolve_add_selection(hass: HomeAssistant, data: dict[str, Any]) -> dict[st
     selection = {
         key: data.get(key, "").strip() for key in ("result_id", "topic_id", "magnet")
     }
-    selection.update(title="", media_type="")
+    selection.update(title="", media_type="", source_url="", source_name="")
     if not any(selection.values()):
         selection["result_id"] = str(
             hass.data[DOMAIN].get("selected_result_id") or ""
@@ -811,24 +864,6 @@ async def _fetch_add_selection(
     selection["media_type"] = _candidate_media_type(candidate)
 
 
-def _add_parameters(data: dict[str, Any], selection: dict[str, str]) -> dict[str, Any]:
-    """Keep a new series paused until its controller selects a bounded batch."""
-    creation_hash(selection["magnet"])
-    params: dict[str, Any] = {
-        "filename": selection["magnet"],
-        "paused": bool(data["paused"]) or selection["media_type"] == "series",
-    }
-    download_dir = data.get("download_dir", "").strip()
-    if download_dir in {"unknown", "unavailable", "none", "None"}:
-        download_dir = ""
-    if download_dir and not download_dir.startswith("/"):
-        raise ValueError("download_dir must be an absolute path.")
-    if download_dir:
-        params["download_dir"] = download_dir
-    labels = _labels(data.get("labels"))
-    if labels:
-        params["labels"] = labels
-    return params
 
 
 def _added_source(
@@ -841,12 +876,19 @@ def _added_source(
     """Build provenance; only newly created series opt into managed selection."""
     topic_id = selection["topic_id"]
     torrent_hash = str(torrent.get("hash_string") or torrent.get("hashString") or "")
-    if not topic_id or not torrent_hash:
+    if not torrent_hash or not (topic_id or selection.get("source_name")):
         return {}
     source = {
         "hash": torrent_hash,
-        "source_url": f"{cfg.get(CONF_RUTRACKER_URL, DEFAULT_RUTRACKER_URL).rstrip('/')}/viewtopic.php?t={topic_id}",
-        "source_name": "RuTracker",
+        "source_url": (
+            f"{cfg.get('rutracker_url', DEFAULT_RUTRACKER_URL).rstrip('/')}"
+            f"/viewtopic.php?t={topic_id}"
+            if topic_id
+            else selection.get("source_url", "")
+        ),
+        "source_name": "RuTracker"
+        if topic_id
+        else selection.get("source_name", "Magnet"),
         "title": selection["title"] or str(torrent.get("name") or ""),
     }
     media_type = selection["media_type"]
@@ -2199,43 +2241,8 @@ def _forum_ids(value: Any, media_type: str) -> list[int]:
     return SERIES_FORUMS
 
 
-def _labels(value: Any) -> list[str]:
-    if not value:
-        return []
-    if isinstance(value, str):
-        if value.strip() in {"unknown", "unavailable", "none", "None"}:
-            return []
-        return [part.strip() for part in value.split(",") if part.strip()]
-    return [str(item).strip() for item in value if str(item).strip()]
 
 
-def _direct_topic_id(value: str) -> str:
-    """Accept only an unambiguous direct link to the supported tracker topic."""
-    try:
-        parsed = urlparse(value)
-        origin_ok = (
-            parsed.scheme in {"http", "https"}
-            and parsed.hostname in {"rutracker.org", "www.rutracker.org"}
-            and not parsed.username
-            and not parsed.password
-            and parsed.port in {None, 443 if parsed.scheme == "https" else 80}
-        )
-        topics = parse_qs(parsed.query, keep_blank_values=True).get("t", [])
-    except ValueError:
-        return ""
-    if not origin_ok or parsed.path not in {"/forum/viewtopic.php", "/forum/dl.php"}:
-        return ""
-    return topics[0] if len(topics) == 1 and re.fullmatch(r"[0-9]+", topics[0]) else ""
-
-
-def _topic_id_from_url(url: str) -> str:
-    match = re.search(r"[?&]t=(\d+)", url)
-    return match.group(1) if match else ""
-
-
-def _topic_id_from_text(value: str) -> str:
-    match = re.search(r"/t/(\d+)", value)
-    return match.group(1) if match else ""
 
 
 def _tokens(value: str) -> list[str]:

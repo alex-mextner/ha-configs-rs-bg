@@ -1,16 +1,25 @@
 title: Torrents
 views:
-  - title: Overview
+  - title: Обзор
     path: overview
     cards:
       - type: vertical-stack
         cards:
-          - type: button
-            name: Transmission Web UI
-            icon: mdi:web
-            tap_action:
-              action: navigate
-              navigation_path: /transmission
+          - type: custom:media-search-card
+            entry_id: 01KVG98KSDY89B6XZBTXCGA56V
+            media_type: both
+
+          - type: custom:rutracker-results-card
+            entity: sensor.ruttracker_search_results
+            select_entity: select.rutracker_org_search_result
+            result_input: input_text.rutracker_result_id
+            add_service: rutracker_transmission.add
+            download_path_entity: input_text.transmission_download_path
+            labels_entity: input_text.transmission_labels
+
+          - type: custom:media-video-downloads-card
+            entry_id: 01KVG98KSDY89B6XZBTXCGA56V
+            refresh_interval: 10000
 
           - type: custom:transmission-torrents-card
             entry_id: 01KVG98KSDY89B6XZBTXCGA56V
@@ -22,92 +31,75 @@ views:
             play_service: script.transmission_play_torrent
             refresh_interval: 15000
 
+      - type: vertical-stack
+        cards:
+          - type: entities
+            title: Вход в RuTracker
+            entities:
+              - entity: input_text.rutracker_username
+                name: Логин
+              - entity: input_text.rutracker_password
+                name: Пароль
+              - entity: input_select.rutracker_login_method
+                name: Способ входа
+              - entity: script.rutracker_login_from_input
+                name: Войти
+            show_header_toggle: false
+
           - type: entities
             title: Transmission
             entities:
               - entity: sensor.transmission_status
-                name: Daemon
+                name: Состояние
               - entity: sensor.transmission_download_speed
-                name: Download
+                name: Скачивание
               - entity: sensor.transmission_upload_speed
-                name: Upload
+                name: Отдача
               - entity: sensor.transmission_active_torrents
-                name: Active
+                name: Активные
               - entity: sensor.transmission_started_torrents
-                name: Started
+                name: Запущенные
               - entity: sensor.transmission_completed_torrents
-                name: Completed
+                name: Завершённые
               - entity: sensor.transmission_paused_torrents
-                name: Paused
+                name: На паузе
               - entity: sensor.transmission_total_torrents
-                name: Total
+                name: Всего
               - entity: sensor.transmission_torrent_errors
-                name: Errors
+                name: Ошибки
               - entity: switch.transmission_switch
-                name: All torrents
+                name: Все торренты
               - entity: switch.transmission_turtle_mode
-                name: Turtle mode
+                name: Ограничить скорость
               - entity: binary_sensor.host_action_bridge
-                name: Host bridge
+                name: Подключение к медиасервису
             show_header_toggle: false
 
           - type: history-graph
-            title: Current Speed History
+            title: Скорость загрузок
             entities:
               - entity: sensor.transmission_download_speed
-                name: Download
+                name: Скачивание
               - entity: sensor.transmission_upload_speed
-                name: Upload
+                name: Отдача
             hours_to_show: 24
             refresh_interval: 0
 
-      - type: vertical-stack
-        cards:
-          - type: entities
-            title: RuTracker.org Login
-            entities:
-              - entity: input_text.rutracker_username
-                name: Username
-              - entity: input_text.rutracker_password
-                name: Password
-              - entity: input_select.rutracker_login_method
-                name: Method
-              - entity: script.rutracker_login_from_input
-                name: Login
-            show_header_toggle: false
-
-          - type: custom:rutracker-search-card
-            query_entity: input_text.rutracker_search_query
-            media_type_entity: input_select.rutracker_media_type
-            default_media_type: series
-            max_results: 8
-            verify_mode: quick
-            verify_limit: 5
-            verify_timeout: 25
-            min_seeders: 1
-
-          - type: custom:rutracker-results-card
-            entity: sensor.ruttracker_search_results
-            select_entity: select.rutracker_org_search_result
-            result_input: input_text.rutracker_result_id
-            add_service: rutracker_transmission.add
-            download_path_entity: input_text.transmission_download_path
-            labels_entity: input_text.transmission_labels
-
-          - type: custom:transmission-add-card
-            torrent_entity: input_text.transmission_torrent
-            labels_entity: input_text.transmission_labels
-            download_path_entity: input_text.transmission_download_path
-            default_download_path: /home/ultra/Downloads
+          - type: button
+            name: Открыть Transmission
+            icon: mdi:web
+            tap_action:
+              action: navigate
+              navigation_path: /transmission
 
           - type: markdown
-            title: Recent Downloads
+            title: Последние загрузки
             content: >-
               {% set downloads = state_attr('sensor.transmission_recent_downloads', 'downloads') or [] %}
               {% if downloads | length == 0 %}
-              No completed downloads recorded yet.
+              Завершённых загрузок пока нет.
               {% else %}
-              | Name | Time |
+              | Название | Время |
               |:--|--:|
               {% for item in downloads %}
               | {{ item.name | truncate(50) }} | {{ item.time | as_datetime | as_local }} |

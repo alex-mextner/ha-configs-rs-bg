@@ -77,8 +77,8 @@ class AcceptedWakeResponseTests(unittest.IsolatedAsyncioTestCase):
         original_request = self.pair._request
         accepted = {}
 
-        def request(target) -> asyncio.Future[None]:
-            pending = original_request(target)
+        def request(*, target) -> asyncio.Future[None]:
+            pending = original_request(target=target)
             accepted["revision"] = self.pair.intent_revision
 
             def later_owner_intents(_future) -> None:
@@ -121,8 +121,8 @@ class AcceptedWakeResponseTests(unittest.IsolatedAsyncioTestCase):
         accepted = []
         tasks = []
 
-        def request(target) -> asyncio.Future[None]:
-            pending = original_request(target)
+        def request(*, target) -> asyncio.Future[None]:
+            pending = original_request(target=target)
             accepted.append((self.pair.intent_revision, pending))
             if len(accepted) == 2:
                 second_requested.set()

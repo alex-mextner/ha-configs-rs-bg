@@ -24,6 +24,8 @@ webrtc:
 # Load frontend themes from the themes folder
 frontend:
   themes: !include_dir_merge_named themes
+  extra_module_url:
+    - /local/printer-cards/printer-cards-bootstrap.js?v=c36bb7ee325f72f0&entry=frontend
 
 ingress:
   code_server:
@@ -170,6 +172,7 @@ yandex_station:
   # (verified 2026-09-26).
 
 rutracker_transmission:
+  piratebay_enabled: true
   host_login_url: !secret rutracker_browser_login_url
   host_actions_token: !secret host_actions_token
   media_bridge_url: http://172.20.0.1:8787
@@ -179,6 +182,8 @@ logger:
   default: info
 
 homeassistant:
+  allowlist_external_dirs:
+    - /config/custom_components/yandex_station/core/fonts
   internal_url: "http://192.168.0.39:8123"
   packages: !include_dir_named packages
 
@@ -189,19 +194,21 @@ lovelace:
       type: module
     - url: /local/living-room-controls/living-room-controls-card.js?v=82d52df4a10e
       type: module
-    - url: /local/plant-care/plant-care-card.js?v=20261111-speaker
+    - url: /local/plant-care/plant-care-card.js?v=20261118-4a9059f2b8
       type: module
-    - url: /local/u1-share/u1-inspector-card.js?v=20260919b
+    - url: /adaptive_plant/adaptive-plant-card.js?v=1.2.3
+      type: module
+    - url: /local/printer-cards/printer-cards-bootstrap.js?v=c36bb7ee325f72f0&entry=lovelace
       type: module
     - url: /local/network-devices/network-devices-card.js?v=20260925i
-      type: module
-    - url: /local/u1-share/u1-share-card.js?v=20260919a
       type: module
     - url: /webrtc/webrtc-camera.js?v=3.6.1
       type: module
     - url: /local/community/transmission-card/transmission-card.js?v=20260619
       type: js
-    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20261114a
+    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20261119a
+      type: module
+    - url: /local/community/media-search-card/media-search-card.js?v=20261119a
       type: module
   dashboards:
     3d-printers:
