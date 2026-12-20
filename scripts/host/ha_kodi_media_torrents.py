@@ -166,12 +166,14 @@ def _local_file_snapshot(
     candidate: str | Path,
     kind: str,
     context: Callable[[Path, str], tuple[Path, str, str]],
+    *,
+    verified_download: bool = False,
 ) -> JsonObject | None:
     path = Path(candidate).resolve()
     if not path.is_file() or path.suffix.lower() not in catalog.video_suffixes:
         return None
     length = path.stat().st_size
-    if length < catalog.minimum_size:
+    if length < (1 if verified_download else catalog.minimum_size):
         return None
     base, relative, title = context(path, kind)
     digest = hashlib.sha256(("local:" + str(path)).encode()).hexdigest()
@@ -181,7 +183,14 @@ def _local_file_snapshot(
         "downloadDir": str(base),
         "_manual_local": True,
         "status": 0,
-        "files": [{"name": relative, "length": length, "bytesCompleted": length}],
+        "files": [
+            {
+                "name": relative,
+                "length": length,
+                "bytesCompleted": length,
+                "_verified_web_video": verified_download,
+            }
+        ],
         "fileStats": [{"wanted": True, "bytesCompleted": length}],
     }
 
@@ -199,13 +208,14 @@ def new_local_paths(
     return candidates
 
 
-def local_file_batch(
+def local_file_batch(  # noqa: PLR0913 - preserve batch API and explicit verification
     catalog: Any,
     paths: Iterable[str | Path],
     kind: str,
     *,
     context: Callable[[Path, str], tuple[Path, str, str]],
     deadline: float | None,
+    verified_download: bool = False,
 ) -> tuple[list[JsonObject], JsonObject]:
     """Plan one local batch without changing catalogue state or writing files."""
     torrents, sources = [], {}
@@ -217,7 +227,9 @@ def local_file_batch(
     for candidate in paths:
         if deadline is not None:
             playback_remaining(deadline)
-        torrent = _local_file_snapshot(catalog, candidate, kind, context)
+        torrent = _local_file_snapshot(
+            catalog, candidate, kind, context, verified_download=verified_download
+        )
         if torrent is not None:
             digest = torrent["hashString"]
             sources[digest] = {**catalog.state["sources"].get(digest, {}), **fields}
@@ -781,7 +793,12 @@ class TorrentOperations:
         return max(
             0,
             shutil.disk_usage(_existing_parent(torrent["downloadDir"])).free
-            - self._reserved(snapshots, torrent),
+            - self._reserved(snapshots, torrent)
+            - (
+                self.external_reservation(torrent["downloadDir"])
+                if getattr(self, "external_reservation", None)
+                else 0
+            ),
         )
 
     def _metadata_guard(

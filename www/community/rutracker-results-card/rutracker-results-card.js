@@ -8,6 +8,14 @@ const trEscape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
 
 const trEscapeAttr = (value) => trEscape(value).replace(/`/g, "&#96;");
 const trResponse = (value) => value?.response ?? value;
+const trPublicUrl = (value) => {
+  try {
+    const url = new URL(String(value || ""));
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
+};
 const trTorrentHash = (value) => /^[0-9a-f]{40}$/i.test(String(value || "")) ? String(value).toLowerCase() : "";
 const trIsTrackerTopic = (value) => {
   try {
@@ -50,6 +58,7 @@ function trSourceRecovery(response) {
 
 class RuTrackerResultsCard extends HTMLElement {
   setConfig(config) {
+    const previous = this.config?.entity;
     this.config = {
       entity: "sensor.ruttracker_search_results",
       select_entity: "select.rutracker_org_search_result",
@@ -59,6 +68,7 @@ class RuTrackerResultsCard extends HTMLElement {
       labels_entity: "input_text.transmission_labels",
       ...config,
     };
+    if (previous !== undefined && previous !== this.config.entity) this._inputOwner = null;
     if (this._hass) this._render();
   }
 
@@ -69,6 +79,23 @@ class RuTrackerResultsCard extends HTMLElement {
 
   connectedCallback() {
     this._ensureRoot();
+    this._inputListener ||= (event) => {
+      if (event.detail?.entity !== this.config?.entity) return;
+      this._inputOwner = { ...event.detail, before: this._resultData().attrs.searched_at };
+      this._render();
+    };
+    window.addEventListener("media-input-start", this._inputListener);
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("media-input-start", this._inputListener);
+  }
+
+  _matchesInput(attrs) {
+    const owner = this._inputOwner;
+    if (!owner) return true;
+    return owner.mode === "search" && attrs.query === owner.query
+      && !!attrs.searched_at && attrs.searched_at !== owner.before;
   }
 
   getCardSize() {
@@ -87,6 +114,9 @@ class RuTrackerResultsCard extends HTMLElement {
     if (!this._hass || !this.config) return;
 
     const { attrs, preferred, alternatives, notes, status } = this._resultData();
+    const visible = this._matchesInput(attrs);
+    if (this.style) this.style.display = visible ? "" : "none";
+    if (!visible) return;
     const feedbackGeneration = JSON.stringify([this.config.entity, attrs.searched_at, attrs.query]);
     if (this._feedbackGeneration !== feedbackGeneration) {
       this._feedbackGeneration = feedbackGeneration;
@@ -183,7 +213,7 @@ class RuTrackerResultsCard extends HTMLElement {
     return `
       <div class="result ${selected ? "selected" : ""}">
         <div class="top">
-          <a class="title" href="${trEscapeAttr(url)}" target="_blank" rel="noreferrer">${trEscape(title)}</a>
+          ${url ? `<a class="title" href="${trEscapeAttr(url)}" target="_blank" rel="noreferrer">${trEscape(title)}</a>` : `<span class="title">${trEscape(title)}</span>`}
           <span class="pill ${downloadable ? "ready" : "disabled"}">${downloadable ? "Ссылка доступна" : "Недоступно"}</span>
         </div>
         <div class="meta">${meta.map((value) => `<span>${trEscape(value)}</span>`).join("")}</div>
@@ -200,7 +230,7 @@ class RuTrackerResultsCard extends HTMLElement {
     return {
       id, topicId,
       title: String(item.title || (topicId ? `RuTracker.org topic ${topicId}` : id)),
-      url: String(item.url || (topicId ? `https://rutracker.org/forum/viewtopic.php?t=${topicId}` : "")),
+      url: trPublicUrl(item.url || (topicId ? `https://rutracker.org/forum/viewtopic.php?t=${topicId}` : "")),
     };
   }
 
@@ -208,7 +238,7 @@ class RuTrackerResultsCard extends HTMLElement {
     return [
       topicId ? `ID ${topicId}` : id, this._forumText(item), this._seedText(item),
       item.size ? `${String(item.size)} · вся раздача` : "Размер неизвестен",
-      item.source ? `source: ${item.source}` : "",
+      /^(tpb|thepiratebay|the pirate bay)$/i.test(String(item.provider || item.source || "")) ? "The Pirate Bay" : "RuTracker",
     ].filter(Boolean);
   }
 
@@ -413,7 +443,8 @@ class RuTrackerResultsCard extends HTMLElement {
   }
 
   _resultsReady(status) {
-    return status === "done" || (status === "error" && this._resultData().attrs.partial_results === true);
+    const { attrs } = this._resultData();
+    return this._matchesInput(attrs) && (status === "done" || (status === "error" && attrs.partial_results === true));
   }
 
   _availableResult(id) {

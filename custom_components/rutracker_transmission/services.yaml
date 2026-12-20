@@ -177,3 +177,103 @@ retry_source_registration:
       description: Copy source_recovery unchanged from the add response. The original daemon, infohash, native ID and pause intent must remain unchanged.
       selector:
         object:
+
+
+resolve_input:
+  name: Prepare a title or media link
+  description: Search titles or prepare a magnet, RuTracker topic, YouTube or supported video link without starting a download.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: transmission
+    input:
+      required: true
+      selector:
+        text:
+      name: Title or link
+    media_type:
+      default: both
+      selector:
+        select:
+          options: [both, movies, series]
+    prefer_1080p:
+      default: true
+      selector:
+        boolean:
+    max_size_bytes:
+      default: 10737418240
+      selector:
+        number:
+          min: 1
+          max: 10737418240
+          mode: box
+
+add_prepared_torrent:
+  name: Download the prepared torrent
+  description: Add the exact unexpired preview to its captured Transmission connection.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: transmission
+    request_id:
+      required: true
+      selector:
+        text:
+    paused:
+      default: false
+      selector:
+        boolean:
+
+download_video:
+  name: Download the prepared video
+  description: Start the exact video and quality shown in the preview.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: transmission
+    request_id:
+      required: true
+      selector:
+        text:
+    format_id:
+      required: true
+      selector:
+        text:
+    allow_other:
+      default: false
+      selector:
+        boolean:
+    media_type:
+      default: video
+      selector:
+        select:
+          options: [video, movies, series]
+
+get_video_downloads:
+  name: List video downloads
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: transmission
+
+cancel_video:
+  name: Cancel a video download
+  description: Stop this owned job without removing completed media or viewing history.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: transmission
+    job_id:
+      required: true
+      selector:
+        text:

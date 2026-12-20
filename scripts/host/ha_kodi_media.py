@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 JsonObject = dict[str, Any]
 RPC = Callable[[str, JsonObject], Any]
@@ -53,8 +53,7 @@ CUT = re.compile(
 )
 HASH = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 SOURCE_MARKER = "Источник загрузки:"
-PROVIDERS = ("tmdb", "tvdb", "imdb")
-MAX_PUBLIC_URL_LENGTH = 2048
+PROVIDERS = ("tmdb", "tvdb", "imdb", "web")
 MIN_READY_EPISODES = 2
 
 
@@ -75,6 +74,7 @@ _within = _parsing.within
 _filesystem = _parsing.filesystem
 _existing_parent = _parsing.existing_parent
 _played_at = _parsing.played_at
+safe_source_url = _parsing.safe_source_url
 
 resume_options = _parsing.resume_options
 sanitize_path_part = _parsing.sanitize_path_part
@@ -142,25 +142,6 @@ def _slug(value: Any) -> str:
 def _digest(value: Any) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
 
-
-def safe_source_url(value: Any) -> str:
-    """Retain public topic IDs, never tracker passkeys, userinfo or fragments."""
-    if not isinstance(value, str) or len(value) > MAX_PUBLIC_URL_LENGTH:
-        return ""
-    try:
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
-            return ""
-        query = urlencode(
-            [
-                (key, val)
-                for key, val in parse_qsl(parsed.query)
-                if key in {"t", "id", "page"} and val.isdigit()
-            ]
-        )
-        return urlunsplit((parsed.scheme, parsed.hostname, parsed.path, query, ""))
-    except ValueError:
-        return ""
 
 
 def _episode(relative: str, torrent_name: str) -> tuple[int, int] | None:
@@ -538,7 +519,8 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
             "title": title,
             "year": year,
             "identity_basis": "provider" if provider else "normalized_title",
-            "automatic_select": True,
+            "automatic_select": local is None
+            or not any(tag.text == "ha:web-video" for tag in local.findall("tag")),
         }
 
     content_provider = staticmethod(_identity.content_provider)
@@ -671,13 +653,24 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         return _parsing.local_context(path, kind, season_pattern=SEASON)
 
     def add_local(
-        self, paths: Iterable[str | Path], kind: str, *, deadline: float | None = None
+        self,
+        paths: Iterable[str | Path],
+        kind: str,
+        *,
+        deadline: float | None = None,
+        download_source: JsonObject | None = None,
     ) -> JsonObject:
         """Register a local batch with one durable write and bounded per-file work."""
         with playback_lock(self.lock, deadline):
             torrents, sources = _torrent_module.local_file_batch(
-                self, paths, kind, context=self._local_context, deadline=deadline
+                self,
+                paths,
+                kind,
+                context=self._local_context,
+                deadline=deadline,
+                verified_download=download_source is not None,
             )
+            _parsing.annotate_download_sources(sources, download_source)
             return self.ingest(torrents, deadline=deadline, source_updates=sources)
 
     def ingest(
@@ -767,9 +760,8 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         path = directory / relative
         if Path(relative).is_absolute() or not _within(path, directory):
             return None
-        if (
-            path.suffix.lower() not in VIDEO_SUFFIXES
-            or _number(entry.get("length")) < self.minimum_size
+        if path.suffix.lower() not in VIDEO_SUFFIXES or _number(entry.get("length")) < (
+            1 if entry.get("_verified_web_video") is True else self.minimum_size
         ):
             return None
         if re.search(r"(?i)(?:^|[ ./_\\-])sample(?:[ ./_\\-]|$)", relative):
@@ -1573,6 +1565,7 @@ class MediaController(_torrent_module.TorrentOperations):
         self.writer_lease = writer_lease
         self.closed = False
         self.queue_snapshot_uncertain = False
+        self.external_reservation = None
         self.rpc = services.kodi_rpc
         self.torrent_rpc = services.torrent_rpc
         self.torrent_rpc_bound = services.torrent_rpc_bound
@@ -1597,7 +1590,12 @@ class MediaController(_torrent_module.TorrentOperations):
             raise MediaError(message)
 
     def add_local(
-        self, paths: Iterable[Path], kind: str, *, deadline: float | None = None
+        self,
+        paths: Iterable[Path],
+        kind: str,
+        *,
+        deadline: float | None = None,
+        download_source: JsonObject | None = None,
     ) -> JsonObject:
         """Register manual files only while this controller owns its writer lease."""
         with (
@@ -1605,8 +1603,11 @@ class MediaController(_torrent_module.TorrentOperations):
             playback_lock(self.catalog.lock, deadline),
         ):
             self._ensure_open()
-            paths = self.catalog.new_local_paths(paths, deadline)
-            return self.catalog.add_local(paths, kind, deadline=deadline)
+            if download_source is None:
+                paths = self.catalog.new_local_paths(paths, deadline)
+            return self.catalog.add_local(
+                paths, kind, deadline=deadline, download_source=download_source
+            )
 
     def _all(self, method: str, key: str, properties: list[str]) -> list[JsonObject]:
         rows, start = [], 0

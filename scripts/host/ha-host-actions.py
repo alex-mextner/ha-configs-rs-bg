@@ -1648,7 +1648,34 @@ def network_summary(query: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_download_spec = importlib.util.spec_from_file_location(
+    "ha_media_download_bridge",
+    Path(__file__).with_name("ha_media_download_bridge.py"),
+)
+_download_module = importlib.util.module_from_spec(_download_spec)
+_download_spec.loader.exec_module(_download_module)
+_DOWNLOADS = _download_module.DownloadBridge(
+    lambda: _media_controller(),
+    lambda **kwargs: transmission_torrents(**kwargs),
+    _media_module.parsing.filesystem,
+    MediaError,
+    lambda event, **fields: _media_audit(event, **fields),
+)
+media_download_route = _DOWNLOADS.route
+
 ROUTES = {
+    ("POST", "/media-downloads/prepare"): lambda payload: media_download_route(
+        "prepare", payload
+    ),
+    ("POST", "/media-downloads/start"): lambda payload: media_download_route(
+        "start", payload
+    ),
+    ("POST", "/media-downloads/list"): lambda payload: media_download_route(
+        "listing", payload
+    ),
+    ("POST", "/media-downloads/cancel"): lambda payload: media_download_route(
+        "cancel", payload
+    ),
     ("GET", "/transmission/instance"): lambda: {
         "daemon_epoch": _transmission_daemon_epoch()
     },
@@ -1683,6 +1710,10 @@ ROUTES = {
 }
 
 BODY_ROUTES = {
+    ("POST", "/media-downloads/prepare"),
+    ("POST", "/media-downloads/start"),
+    ("POST", "/media-downloads/list"),
+    ("POST", "/media-downloads/cancel"),
     ("POST", "/kodi/media-source"),
     ("POST", "/kodi/media-queue"),
     ("POST", "/kodi/media-select"),
@@ -1774,6 +1805,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _close_media_safely() -> None:
+    _DOWNLOADS.close()
     if _MEDIA is None:
         return
     try:
