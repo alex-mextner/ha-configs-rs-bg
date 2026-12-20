@@ -63,3 +63,6 @@
 [submodule "submodules/ha-tinyprint"]
 	path = submodules/ha-tinyprint
 	url = https://github.com/alex-mextner/ha-tinyprint.git
+[submodule "submodules/adaptive-plant"]
+	path = submodules/adaptive-plant
+	url = https://github.com/Big-Xan/adaptive_plant.git
