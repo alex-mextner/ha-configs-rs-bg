@@ -1,0 +1,45 @@
+{
+  "schema": "fireplace-catalog-work-checkpoint/v1",
+  "unreviewed_source_checkpoint": "bc434251c9ce3a2dc59ccd86586fe17b58d9d228",
+  "review_base": "4875858e06c70b2c5969b9b6252ae8b8014ed167",
+  "active_worktree": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/.worktrees/fireplace-catalog-reviewed-20261207",
+  "staged_patch": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/staged-catalog-final-pending-review.patch",
+  "staged_patch_sha256": "03a8f730f548803c3e46e43c3d72df14df2368349f331e65d68fd4a16c906111",
+  "checkpoint_ci": {
+    "catalog": 47718997973,
+    "controls_passed": 34,
+    "lint": 47718997674,
+    "reviewed_release": false
+  },
+  "actual_recordings": 5,
+  "actual_scene_families": 4,
+  "new_verified_recordings": 0,
+  "failed_native_dispatches": [
+    {
+      "job": "20261207T001736Z-ce37b9",
+      "host": "clvm",
+      "returncode": 10,
+      "model_calls": 0
+    },
+    {
+      "job": "20261207T002058Z-7ee241",
+      "host": "home",
+      "returncode": 10,
+      "model_calls": 0
+    }
+  ],
+  "guard_resolution": "Home has one 2%-used Codex credential and another at the configured 80% cap. Native review refuses unpinned OMP routing. No account, exclusion, threshold, credential or reset changes made.",
+  "uncommitted_corrections": [
+    "exact staged full source for review",
+    "helper/units/docs included in phone artifact",
+    "separate selection-log artifact preserves selected.json root"
+  ],
+  "remaining": [
+    "actual full independent native review",
+    "blocking findings resolved under staged review",
+    "reviewed source commit and exact CI",
+    "at most one bounded full-media CI run with corrected ordinary EJS/Node dependencies"
+  ],
+  "live_mutations": false,
+  "power_or_playback_commands": false
+}

@@ -1,1 +1,0 @@
-../3d-cli/integrations/homeassistant/docs/u1-print-inspector-verification.md

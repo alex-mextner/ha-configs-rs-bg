@@ -1,0 +1,3992 @@
+diff --git a/.github/workflows/discover-fireplace-media.yml b/.github/workflows/discover-fireplace-media.yml
+index ad7a868..cb921ef 100644
+--- a/.github/workflows/discover-fireplace-media.yml
++++ b/.github/workflows/discover-fireplace-media.yml
+@@ -2,7 +2,7 @@ name: Discover fireplace candidates
+ 
+ on:
+   schedule:
+-    - cron: "31 9 1 * *"
++    - cron: "31 9 * * 1"
+   workflow_dispatch:
+   push:
+     branches: [main, research/fireplace-media-20261129, fix/fireplace-discovery-fixes-20261129]
+diff --git a/.github/workflows/fireplace-catalog-audit.yml b/.github/workflows/fireplace-catalog-audit.yml
+new file mode 100644
+index 0000000..3fd83e6
+--- /dev/null
++++ b/.github/workflows/fireplace-catalog-audit.yml
+@@ -0,0 +1,179 @@
++name: Audit fireplace catalog intake
++
++on:
++  workflow_dispatch:
++    inputs:
++      candidate_one:
++        description: Optional current discovery/intake ID
++        default: ""
++        type: string
++      candidate_two:
++        description: Optional second discovery/intake ID
++        default: ""
++        type: string
++  workflow_run:
++    workflows: ["Discover fireplace candidates"]
++    types: [completed]
++    branches: [main]
++
++permissions:
++  contents: read
++
++concurrency:
++  group: fireplace-catalog-audit
++  cancel-in-progress: false
++
++jobs:
++  select:
++    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    outputs:
++      matrix: ${{ steps.choose.outputs.matrix }}
++      count: ${{ steps.choose.outputs.count }}
++    steps:
++      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
++        with:
++          persist-credentials: false
++      - name: Read the immutable discovery branch snapshot
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          python3 - <<'PY'
++          import base64, hashlib, json, os, pathlib, subprocess
++          repo = "alex-mextner/ha-configs-rs-bg-spomenik"
++          assert os.environ["GITHUB_REPOSITORY"] == repo
++          def api(endpoint):
++              return json.loads(subprocess.check_output(["gh", "api", "repos/" + repo + "/" + endpoint], text=True))
++          head = api("git/ref/heads/automation/fireplace-candidates")["object"]["sha"]
++          metadata = api("contents/fireplace-candidates.json?ref=" + head)
++          assert type(metadata["size"]) is int and 0 <= metadata["size"] <= 2 * 1024**2
++          blob = api("git/blobs/" + metadata["sha"])
++          assert blob["sha"] == metadata["sha"] and blob["encoding"] == "base64"
++          raw = base64.b64decode("".join(blob["content"].split()), validate=True)
++          assert len(raw) == metadata["size"] and len(raw) <= 2 * 1024**2
++          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "catalog-intake"
++          root.mkdir(mode=0o700)
++          (root / "queue.json").write_bytes(raw)
++          (root / "queue.json").chmod(0o600)
++          (root / "queue-base.json").write_text(json.dumps({"head_sha": head, "blob_sha": metadata["sha"], "sha256": hashlib.sha256(raw).hexdigest()}))
++          PY
++      - name: Select actual discovered candidates and curated leads fairly
++        env:
++          FIREPLACE_FIRST: ${{ inputs.candidate_one }}
++          FIREPLACE_SECOND: ${{ inputs.candidate_two }}
++        run: |
++          extra=()
++          if [[ -n "$FIREPLACE_FIRST" ]]; then extra+=(--requested="$FIREPLACE_FIRST"); fi
++          if [[ -n "$FIREPLACE_SECOND" ]]; then extra+=(--requested="$FIREPLACE_SECOND"); fi
++          python3 scripts/ci/prepare_fireplace_audit.py \
++            --queue "$RUNNER_TEMP/catalog-intake/queue.json" \
++            --intake scripts/ci/fireplace-audit-intake.json \
++            --catalog scripts/host/kodi_fireplaces.json \
++            --output "$RUNNER_TEMP/catalog-intake/selected.json" "${extra[@]}"
++      - id: choose
++        run: |
++          python3 - <<'PY'
++          import importlib.util, json, os, pathlib
++          path = pathlib.Path("scripts/ci/run_fireplace_catalog_audit.py")
++          spec = importlib.util.spec_from_file_location("pipeline", path)
++          module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
++          intake = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "catalog-intake/selected.json").read_text())
++          ids = [x["id"] for x in intake["candidates"]]
++          assert len(ids) <= 2
++          for ident in ids:
++              module.selected_candidate(intake, ident)
++          with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
++              stream.write("matrix=" + json.dumps({"id": ids}) + "\n")
++              stream.write("count=" + str(len(ids)) + "\n")
++          PY
++      - name: Retain the queue-to-audit handoff
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
++        with:
++          name: fireplace-audit-intake-${{ github.run_id }}
++          path: |
++            ${{ runner.temp }}/catalog-intake/selected.json
++            ${{ runner.temp }}/catalog-intake/queue-base.json
++          retention-days: 30
++          if-no-files-found: error
++
++      - name: Retain selection logs without changing the intake archive root
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
++        with:
++          name: fireplace-audit-selection-logs-${{ github.run_id }}
++          path: /tmp/fireplace-audit-selection-*.log
++          retention-days: 30
++          if-no-files-found: warn
++
++  audit:
++    needs: select
++    if: needs.select.outputs.count != '0'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 30
++    strategy:
++      fail-fast: false
++      max-parallel: 2
++      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
++    env:
++      OMP_NUM_THREADS: "2"
++      OPENBLAS_NUM_THREADS: "2"
++      MKL_NUM_THREADS: "2"
++    steps:
++      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
++        with:
++          persist-credentials: false
++      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
++        with:
++          name: fireplace-audit-intake-${{ github.run_id }}
++          path: ${{ runner.temp }}/catalog-intake
++      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
++        with:
++          node-version: "22"
++      - run: |
++          sudo apt-get update -qq
++          sudo apt-get install -y --no-install-recommends ffmpeg
++          python3 -m venv "$RUNNER_TEMP/catalog-audit-venv"
++          "$RUNNER_TEMP/catalog-audit-venv/bin/pip" install --disable-pip-version-check numpy scipy pillow "yt-dlp[default]" pyyaml
++      - name: Record ordinary downloader dependencies
++        run: |
++          "$RUNNER_TEMP/catalog-audit-venv/bin/python" - <<'PYVERSIONS'
++          import importlib.metadata, json, os, pathlib, subprocess
++          versions = {name: importlib.metadata.version(name) for name in ("yt-dlp", "yt-dlp-ejs", "numpy", "scipy", "pillow")}
++          versions["node"] = subprocess.check_output(["node", "--version"], text=True).strip()
++          assert int(versions["node"].lstrip("v").split(".")[0]) >= 22
++          versions["js_runtime"] = "node (explicit --js-runtimes node in ordinary downloader)"
++          target = pathlib.Path(os.environ["RUNNER_TEMP"]) / "downloader-dependencies.json"
++          target.write_text(json.dumps(versions, sort_keys=True, indent=2) + "\n")
++          print(json.dumps(versions, sort_keys=True))
++          PYVERSIONS
++      - name: Exercise encoded controls before real media
++        run: |
++          "$RUNNER_TEMP/catalog-audit-venv/bin/python" -m unittest discover -s tests/fireplace_media -p 'test_*.py' -v
++      - name: Download once and run full coarse, native and union checks
++        env:
++          CANDIDATE: ${{ matrix.id }}
++        run: |
++          "$RUNNER_TEMP/catalog-audit-venv/bin/python" scripts/ci/run_fireplace_catalog_audit.py \
++            --manifest "$RUNNER_TEMP/catalog-intake/selected.json" --candidate="$CANDIDATE" \
++            --output "$RUNNER_TEMP/catalog-audit"
++      - name: Preserve actual evidence, excluding complete media and provider URLs
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
++        with:
++          name: fireplace-catalog-audit-${{ matrix.id }}-${{ github.run_id }}
++          path: |
++            ${{ runner.temp }}/catalog-audit/pipeline-receipt.json
++            ${{ runner.temp }}/catalog-audit/input-manifest.json
++            ${{ runner.temp }}/catalog-audit/complete-coverage.json
++            ${{ runner.temp }}/catalog-audit/page-*/*.log
++            ${{ runner.temp }}/catalog-audit/page-*/audit/*.json
++            ${{ runner.temp }}/catalog-audit/page-*/audit/review/
++            ${{ runner.temp }}/catalog-audit/page-*/native/*.json
++            ${{ runner.temp }}/catalog-audit/page-*/native/review/
++            /tmp/fireplace-catalog-audit-*.log
++            ${{ runner.temp }}/downloader-dependencies.json
++          retention-days: 30
++          if-no-files-found: warn
++          compression-level: 0
+diff --git a/.github/workflows/fireplace-catalog.yml b/.github/workflows/fireplace-catalog.yml
+new file mode 100644
+index 0000000..11cf922
+--- /dev/null
++++ b/.github/workflows/fireplace-catalog.yml
+@@ -0,0 +1,73 @@
++name: Fireplace catalog
++
++on:
++  push:
++  pull_request:
++  workflow_dispatch:
++
++permissions:
++  contents: read
++  actions: read
++
++concurrency:
++  group: fireplace-catalog-${{ github.ref }}
++  cancel-in-progress: false
++
++jobs:
++  catalog:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 8
++    steps:
++      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
++        with:
++          fetch-depth: 2
++          persist-credentials: false
++      - name: Verify catalog, queue consumer and writer controls
++        run: |
++          python3 -m unittest discover -s tests/fireplace_media -p 'test_catalog*.py' -v
++      - name: Read the actual previous main release
++        env:
++          GH_TOKEN: ${{ github.token }}
++          FIREPLACE_BEFORE: ${{ github.event.before }}
++          FIREPLACE_BASE: ${{ github.event.pull_request.base.sha }}
++        run: |
++          python3 - <<'PY'
++          import json, os, pathlib, re, subprocess
++          repo = "alex-mextner/ha-configs-rs-bg-spomenik"
++          assert os.environ["GITHUB_REPOSITORY"] == repo
++          source = os.environ.get("FIREPLACE_BASE")
++          if not source and os.environ["GITHUB_REF"] == "refs/heads/main":
++              source = os.environ.get("FIREPLACE_BEFORE")
++          if not source or source == "0" * 40:
++              source = json.loads(subprocess.check_output(["gh", "api", "repos/" + repo + "/git/ref/heads/main"], text=True))["object"]["sha"]
++          assert re.fullmatch(r"[a-f0-9]{40}", source)
++          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "catalog-prior"
++          root.mkdir(mode=0o700)
++          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", source], check=True)
++          raw = subprocess.check_output(["git", "show", source + ":scripts/host/kodi_fireplaces.json"])
++          assert len(raw) <= 2 * 1024**2
++          (root / "catalog.json").write_bytes(raw)
++          (root / "sha").write_text(source)
++          PY
++      - name: Verify the exact catalog and prepare reviewed growth
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          previous=$(cat "$RUNNER_TEMP/catalog-prior/sha")
++          python3 scripts/ci/admit_fireplace_catalog.py verify \
++            --previous-catalog "$RUNNER_TEMP/catalog-prior/catalog.json" --previous-sha "$previous" \
++            --output "$RUNNER_TEMP/catalog-release"
++          python3 scripts/ci/admit_fireplace_catalog.py propose \
++            --previous-catalog "$RUNNER_TEMP/catalog-prior/catalog.json" --previous-sha "$previous" \
++            --output "$RUNNER_TEMP/catalog-proposal"
++      - name: Preserve exact catalog and observable proposal
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
++        with:
++          name: fireplace-catalog-${{ github.run_id }}
++          path: |
++            ${{ runner.temp }}/catalog-release/
++            ${{ runner.temp }}/catalog-proposal/
++            /tmp/fireplace-catalog-admission-*.log
++          retention-days: 30
++          if-no-files-found: error
+diff --git a/.github/workflows/publish-fireplace-catalog.yml b/.github/workflows/publish-fireplace-catalog.yml
+new file mode 100644
+index 0000000..6826989
+--- /dev/null
++++ b/.github/workflows/publish-fireplace-catalog.yml
+@@ -0,0 +1,49 @@
++name: Propose reviewed fireplace catalog
++on:
++  workflow_run:
++    workflows: ["Fireplace catalog"]
++    types: [completed]
++    branches: [main]
++permissions:
++  contents: read
++  actions: read
++concurrency:
++  group: fireplace-catalog-proposal
++  cancel-in-progress: false
++jobs:
++  propose:
++    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.repository.full_name == github.repository && github.event.workflow_run.head_repository.full_name == github.repository
++    runs-on: ubuntu-24.04
++    timeout-minutes: 8
++    permissions:
++      contents: write
++      pull-requests: write
++      actions: write
++    steps:
++      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
++        with:
++          ref: ${{ github.event.workflow_run.head_sha }}
++          persist-credentials: false
++      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
++        with:
++          name: fireplace-catalog-${{ github.event.workflow_run.id }}
++          github-token: ${{ github.token }}
++          run-id: ${{ github.event.workflow_run.id }}
++          path: ${{ runner.temp }}/catalog-artifact
++      - name: Recompute the reviewed proposal and create its draft PR
++        env:
++          GH_TOKEN: ${{ github.token }}
++          FIREPLACE_RUN: ${{ github.event.workflow_run.id }}
++          FIREPLACE_SHA: ${{ github.event.workflow_run.head_sha }}
++        run: |
++          python3 scripts/ci/publish_fireplace_catalog.py \
++            --artifact "$RUNNER_TEMP/catalog-artifact" \
++            --run-id "$FIREPLACE_RUN" --source-sha "$FIREPLACE_SHA"
++      - name: Preserve publication or deferral receipt
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
++        with:
++          name: fireplace-catalog-publication-${{ github.run_id }}
++          path: /tmp/fireplace-catalog-publish-*.log
++          retention-days: 30
++          if-no-files-found: warn
+diff --git a/docs/fireplace-catalog-growth.md b/docs/fireplace-catalog-growth.md
+new file mode 100644
+index 0000000..53c058e
+--- /dev/null
++++ b/docs/fireplace-catalog-growth.md
+@@ -0,0 +1,186 @@
++# Fireplace catalog growth and reviewed delivery
++
++Discovery metadata never grants playback approval. The live controller remains
++the sole owner of playback, counters, preferences, cooldowns and the current queue.
++
++## Actual source inventory, 2026-12-06
++
++There are five selectable recordings and four perceived scene families.
++Lena's three references remain explicit owner choices with their original
++quality limitations. They have not been relabeled as machine-approved media.
++
++| Recording | Actual evidence | Season | Family / limitation |
++| --- | --- | --- | --- |
++| WEwmnDa2s9k | Native playback frame: pumpkins and stone hearth | Halloween | Perceived autumn stone-hearth family; known 82.15 s video repeat; owner exception |
++| q87NJ-696WM | Publisher thumbnail: wider stone hearth/pumpkin room; actual user Next observed | Halloween | Same perceived family, separate recording/counters; altered/generated sound or visual disclosure retained |
++| nHLrPFCkhN4 | Actual CI frames covering only 00:00–03:30 of a 52:34 upload | Year-round winter/cabin | Distinct cabin family; no holiday decoration evidenced in that prefix; full authenticity/recurrence remains unverified |
++| Fog Forest private 30 min derivative | Native frame: tree, stockings and gifts | Christmas | Distinct Christmas room |
++| A-frame private 90 min derivative | Native frame: wreaths and wrapped gifts | Christmas | Distinct A-frame room, not an evergreen fallback |
++
++Exact original paths, SHA-256, scope and limitations are in
++[scene-themes.json](fireplace-media/2026-12-06/scene-themes.json).
++The autumn sources are grouped by their similar viewing impression, not declared
++identical footage. Recording content IDs and show histories remain separate.
++
++The local video provenance authorizes existing private household caches; it
++does not establish an open video licence or public redistribution rights.
++Their separately licensed audio is not synchronous camera sound.
++This change does not alter any cache bytes or media paths.
++
++## End-to-end path
++
++1. **Weekly public discovery.** discover-fireplace-media.yml runs Mondays at
++   09:31 UTC. It preserves automation/fireplace-candidates and review history,
++   inspects at most six new IDs, and retries three incomplete metadata records.
++   Two fixed feeds and three rotating room/season queries retain the five-index
++   budget. Obvious unrelated walking/nature entries are skipped. Searching for
++   a holiday in advance does not permit out-of-season playback.
++
++2. **The queue has an actual consumer.** Successful main discovery triggers
++   fireplace-catalog-audit.yml. Selection reads a bounded immutable snapshot of
++   the actual automation branch, records its commit/blob/digest, and calls
++   prepare_fireplace_audit.py. It fairly selects discovered complete candidates
++   alongside curated leads, at most two audits. Unknown duration, explicit
++   creator-AI disclosure, duplicate IDs, rejected rows and catalogued IDs are
++   not silently promoted. The actual selected intake and counts are retained
++   as fireplace-audit-intake-RUN.
++
++3. **Full real media audit in CI.** Each selected ID gets one ordinary public
++   acquisition, coarse lag pages, native confirmation and a validated complete
++   union. Maximum concurrency is two; each job has 30 minutes, two CPU threads,
++   four lag pages and the existing media/disk budgets. Node 22 and
++   yt-dlp[default] are supplied explicitly; actual downloader/EJS/runtime
++   versions are recorded according to the official
++   [yt-dlp EJS setup](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
++   No cookies, alternate identities, proxy rotation,
++   provider bypass or RunPod are used. A sign-in requirement remains blocked
++   and retryable, never approved.
++
++4. **Actual visual and capture admission.** Successful numeric coverage still
++   yields requires_visual_admission with approved_for_catalog=false.
++   A reviewer must actually view the full-source room contact sheet and
++   relevant native media, assess capture provenance and suspected repeats,
++   and assign truthful holiday themes and a scene family. The bundle and
++   visual review JSON are committed under docs/fireplace-media, and the review
++   path is added to scripts/ci/fireplace-visual-admissions.json.
++   No fabricated or preapproved review is present in that registry.
++
++5. **Bound evidence and a reviewable PR.** Fireplace catalog CI runs
++   admit_fireplace_catalog.py. New admission requires complete union coverage,
++   original input/union/visual hashes, all native pages and a recomputed union.
++   It checks the actual successful source job, downloads its actual GitHub
++   artifact and compares the committed receipt/media bytes. A prefix cannot
++   approve a complete upload. Same-named sheets bind to their original page
++   directories. Historical evidence is retained without restamping only when
++   the exact source row comes from an actual successful main catalog release
++   and its sealed review/bundle bytes remain unchanged.
++
++   The builder consumes that registry, appends or explicitly promotes verified
++   recordings, increments catalog_generation, and sets previous_catalog_sha256
++   to the exact old bytes. Successful main release CI triggers
++   publish-fireplace-catalog.yml. It recomputes the proposal, compares the actual
++   CI artifact, verifies main has not moved, and creates a **draft PR** changing
++   only scripts/host/kodi_fireplaces.json. It never merges or waives normal
++   review/CI gates. Since GITHUB_TOKEN-created PR events do not trigger another
++   workflow, the publisher explicitly dispatches real catalog CI on the branch.
++   Repository policy may disable Actions-created PRs; then publication reports
++   a deferral and retains the exact proposal artifact for the normal reviewer.
++   Empty admission produces an explicit zero-additions receipt.
++
++6. **Reviewed main reaches the runtime.** After normal review/merge and successful
++   exact fireplace-catalog.yml CI for immutable main, the installed user timer
++   checks every six hours with up to 15 minutes jitter. The helper fetches only
++   bounded fixed-repository JSON and checks workflow identity, repository,
++   successful push run and source SHA. It preserves installed identities and
++   Lena/local entries, verifies schema/generation/lineage and atomically
++   replaces catalog data. The existing controller _refresh_catalog loads it
++   for the next ordinary selection. No player command or restart is issued.
++
++The actual visual-review gate is intentional: metadata and numeric similarity
++alone do not establish a real, non-AI scene. This pipeline never counts unviewed
++candidate media as a newly approved scene.
++
++## Visual review contract
++
++A fireplace-visual-admission/v1 review includes source ID/title/themes/tags/family,
++evidence_bundle, exact input_manifest_sha256 and complete_coverage_sha256,
++reviewer, timezone-aware reviewed_at, actual reviewed_duration_seconds and
++primary_capture_evidence. It explicitly records real_recording=true,
++room_visible=true, manual_media_review_complete=true and
++manual_short_repeat_observed=false.
++
++review_media contains real committed paths, exact SHA-256, actually_viewed=true
++and the original full_source_room_contact_sheet. These fields document a real
++review; filling them from a title is not admission. Both audio and video
++recurrence must be absent or at least 3,600 seconds. A complete recording shorter
++than one hour is not rejected simply for its duration.
++
++## Installer and timer contract
++
++Ship through the ordinary reviewed host release:
++
++- scripts/host/ha_kodi_fireplace_catalog_sync.py
++- scripts/host/systemd/ha-fireplace-catalog-sync.service
++- scripts/host/systemd/ha-fireplace-catalog-sync.timer
++
++Default catalog: ~/.local/bin/kodi_fireplaces.json.
++Baseline: ~/.config/ha-host-actions/fireplace-catalog-baseline.json.
++Shared lock: ~/.config/ha-host-actions/fireplace-catalog.lock.
++
++The normal installer excludes direct catalog copying and holds one typed
++context across fresh preimages, code apply, catalog publication/readback and
++bridge readiness:
++
++```python
++with catalog_lock(state_path) as held:
++    result = install_under_lock(
++        held, catalog_path, staged_catalog_path,
++        ReviewedCatalog(source_sha, catalog_ci_run_id, new_sha256),
++        fresh_previous_sha256,
++    )
++    # Keep this context for the regular operator's readiness/readback.
++```
++
++The state path comes from the held context. Expired contexts or replacement
++lock inodes fail. The CLI acquires its own identical context:
++
++```sh
++python3 ha_kodi_fireplace_catalog_sync.py install \
++  --from-file STAGED_CATALOG \
++  --source-sha IMMUTABLE_COMBINED_SHA \
++  --run-id EXACT_SUCCESSFUL_CATALOG_CI_RUN \
++  --expected-sha256 NEW_CATALOG_SHA256 \
++  --expected-previous-sha256 FRESH_INSTALLED_CATALOG_SHA256
++```
++
++There is no skip-lock/skip-CI option. Exact old bytes are retained in a
++digest-named private backup; owner/group/mode are preserved. A pending journal
++can finish only its exact old/new transaction, never overwrite a third version.
++Changed preimages or competing writers defer safely. Enable the timer only
++after successful normal installation and baseline readback.
++
++The installed release is ahead of main while this stack is unmerged. An older
++main catalog is rejected: changed data must have a higher generation and be a
++Git descendant or an explicit reviewed predecessor-hash successor. Identical
++bytes may rebind to a squash-merged SHA. A missing baseline never authorizes
++periodic installation. Runtime show/preference/owner/queue files are not written.
++
++## Actual new-source results and remaining proof
++
++CI [47715378227](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/47715378227)
++actually attempted uC0PQg8SxRY and -vhFO4zcaWw. Both returned
++provider_sign_in_required and remain retryable/unapproved. That run preceded
++the explicit EJS/runtime dependency correction; its sanitized receipts do not
++establish whether missing EJS caused the denial. **Actual added verified scenes
++from that run: zero.**
++
++eNT5GJbujZg remains a public creator nomination for a real-time wooden shelter
++fire, not admission. Other public Vimeo nominations were unavailable, very short,
++or close fire/logs with no visible room. They are not counted as eligible scenes.
++Provider failures must not become quality evidence or owner exceptions.
++
++Prior physical evidence remains separate: correct proportions/1080 display,
++genuine EOF, official YouTube sections/search, and 188.411 seconds of advancing
++playback with actual native frames. Genuine provider-unavailability fallback
++and active bridge restart continuity still need their own actual operational
++evidence. This data pipeline does not fabricate those events.
+diff --git a/docs/fireplace-media/2026-12-06/scene-themes.json b/docs/fireplace-media/2026-12-06/scene-themes.json
+new file mode 100644
+index 0000000..d2c2cfb
+--- /dev/null
++++ b/docs/fireplace-media/2026-12-06/scene-themes.json
+@@ -0,0 +1,115 @@
++{
++  "schema": "fireplace-scene-review/v1",
++  "reviewed_on": "2026-12-06",
++  "reviewers": [
++    "acceptance_prepare",
++    "root independent visual readback"
++  ],
++  "sources": {
++    "WEwmnDa2s9k": {
++      "source_url": "https://www.youtube.com/watch?v=WEwmnDa2s9k",
++      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/WEwmnDa2s9k.png",
++      "image_sha256": "c9cee3b07b1720342835b0724196d120ac8ab072f6796c49fb41531e72377533",
++      "image_bytes": 3914818,
++      "evidence_kind": "actual_native_playback_frame",
++      "observations": [
++        "stone fireplace",
++        "pumpkins",
++        "autumn garland"
++      ],
++      "themes": [
++        "halloween"
++      ],
++      "limits": "One native playback frame; historical 82.15-second video repetition remains rejected under strict verification. Explicit owner choice is retained."
++    },
++    "q87NJ-696WM": {
++      "source_url": "https://www.youtube.com/watch?v=q87NJ-696WM",
++      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/q87NJ-696WM.jpg",
++      "image_sha256": "905e63b9f8eea2c5add751ae956dd257e83be554a417f44b339d270e866d6355",
++      "image_bytes": 19457,
++      "evidence_kind": "publisher_thumbnail",
++      "observations": [
++        "stone fireplace in a wider room",
++        "pumpkins",
++        "autumn foliage",
++        "sofa and windows"
++      ],
++      "themes": [
++        "halloween"
++      ],
++      "limits": "Thumbnail represents the published composition, not a captured playback frame. A real Yandex Next played this ID at 22:34 UTC, but its frame was not captured. Historical altered/generated sound OR visuals disclosure remains recorded; no new authenticity approval."
++    },
++    "nHLrPFCkhN4": {
++      "source_url": "https://www.youtube.com/watch?v=nHLrPFCkhN4",
++      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/nHLrPFCkhN4.jpg",
++      "image_sha256": "fb1339a9f6831c6b614f14d03e272cec420dbbee3799167a7b44a70803066d8e",
++      "image_bytes": 166503,
++      "evidence_kind": "actual_frames_from_partial_ci_media",
++      "observed_span_seconds": [
++        0,
++        210
++      ],
++      "available_prefix_seconds": 228.089615,
++      "ci_run": "https://github.com/alex-mextner/ha-androidtv-remote/actions/runs/46240977120",
++      "confirmation_receipt_sha256": "e85a0af741b875d23ab726fe9b5aebdd1f414c41c5d625033f7f731775b243c1",
++      "observations": [
++        "wooden A-frame room",
++        "large stone fireplace",
++        "sofa",
++        "blue winter windows",
++        "no visible holiday tree, wrapped gifts or pumpkins in inspected frames"
++      ],
++      "themes": [],
++      "limits": "The filename whole-timeline describes only the supplied partial input. Frames cover 00:00–03:30, not the complete 52:34 recording. Real capture and full audio/video recurrence remain unverified; no live playback was claimed."
++    },
++    "t6HTrdGZFlk": {
++      "source_url": "https://www.youtube.com/watch?v=t6HTrdGZFlk",
++      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/t6HTrdGZFlk.png",
++      "image_sha256": "a32d27e351c399426cc39a5b03b2e9542c38c9f55f5ead04bf864874c73d54a1",
++      "image_bytes": 2644470,
++      "evidence_kind": "actual_native_playback_frame",
++      "observations": [
++        "Christmas tree",
++        "stockings",
++        "wrapped gifts"
++      ],
++      "themes": [
++        "christmas"
++      ],
++      "limits": "Actual approved private household derivative; original uploaded repeating soundtrack is excluded. Video redistribution/open licence is not asserted."
++    },
++    "UyVYTVktY90": {
++      "source_url": "https://www.youtube.com/watch?v=UyVYTVktY90",
++      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/UyVYTVktY90.png",
++      "image_sha256": "2d74b65eb3e9d0bd4ce21af792ede104808570bae206d9659e5e7c0db7ed0b68",
++      "image_bytes": 3137183,
++      "evidence_kind": "actual_native_playback_frame",
++      "observations": [
++        "wooden A-frame room",
++        "winter windows",
++        "wrapped gifts",
++        "wreaths"
++      ],
++      "themes": [
++        "christmas"
++      ],
++      "limits": "Christmas decoration is visible: this is not an evergreen fallback. Actual approved private household derivative; video redistribution/open licence is not asserted."
++    }
++  },
++  "perceived_scene_families": {
++    "autumn-stone-hearth-pumpkins": {
++      "members": [
++        "recording-WEwmnDa2s9k",
++        "recording-q87NJ-696WM"
++      ],
++      "scope": "perceived_similar_scene",
++      "reason": "The owner identified the two pumpkin-decorated stone-hearth autumn scenes as near-identical impressions. The wide/close compositions and geometry differ; this is a diversity group, not a claim of identical footage or a recording alias.",
++      "evidence": [
++        "WEwmnDa2s9k",
++        "q87NJ-696WM"
++      ]
++    }
++  },
++  "quality_policy_unchanged": true,
++  "new_verified_recordings": 0
++}
+diff --git a/scripts/ci/admit_fireplace_catalog.py b/scripts/ci/admit_fireplace_catalog.py
+new file mode 100755
+index 0000000..5d45d21
+--- /dev/null
++++ b/scripts/ci/admit_fireplace_catalog.py
+@@ -0,0 +1,658 @@
++#!/usr/bin/env python3
++# Copyright (c) 2026 alex-mextner
++"""Bind full hosted audit evidence to actual visual catalog admission."""
++
++from __future__ import annotations
++
++import argparse
++import hashlib
++import importlib.util
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import zipfile
++from datetime import datetime
++from pathlib import Path
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    from types import ModuleType
++
++REPOSITORY = "alex-mextner/ha-configs-rs-bg-spomenik"
++AUDIT_WORKFLOW = ".github/workflows/fireplace-catalog-audit.yml"
++MAX_BYTES = 4 * 1024**2
++MAX_ARTIFACT_BYTES = 64 * 1024**2
++MAX_BUNDLE_BYTES = 128 * 1024**2
++MAX_PAGES = 4
++VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
++LEGACY_OWNERS = frozenset(
++    {
++        "youtube-WEwmnDa2s9k",
++        "youtube-q87NJ-696WM",
++        "youtube-nHLrPFCkhN4",
++    }
++)
++LEGACY_CACHES = {
++    "local-fogforest-christmas-room-30m": (
++        "b6001de7d9d7f9374bc19bd18c58e7a89573dd90afeb1dbb9d37be26df48ff39"
++    ),
++    "local-aframe-winter-house-90m": (
++        "565f6a09ce6897c5f65a369e4ca8273db58a8a9db1e1f749ef979ddddc16a6f2"
++    ),
++}
++
++
++def require(condition: object, message: str) -> None:
++    """Reject missing proof instead of accepting a metadata approval claim."""
++    if not condition:
++        raise ValueError(message)
++
++
++def module(path: Path, name: str) -> ModuleType:
++    """Load only fixed source files from the trusted checkout."""
++    spec = importlib.util.spec_from_file_location(name, path)
++    result = importlib.util.module_from_spec(spec)
++    sys.modules[name] = result
++    spec.loader.exec_module(result)
++    return result
++
++
++def digest(path: Path) -> str:
++    """Hash bounded evidence bytes."""
++    require(
++        path.is_file() and not path.is_symlink(),
++        "Evidence must be an actual regular file",
++    )
++    require(path.stat().st_size <= MAX_BYTES, "Evidence exceeds the 4 MiB budget")
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def read(path: Path) -> dict:
++    """Read bounded JSON evidence."""
++    digest(path)
++    result = json.loads(path.read_text())
++    require(isinstance(result, dict), "Evidence must be a JSON object")
++    json.dumps(result, allow_nan=False)
++    return result
++
++
++def evidence_path(root: Path, relative: str) -> Path:
++    """Keep review evidence inside the committed fireplace evidence tree."""
++    require(
++        isinstance(relative, str) and relative.startswith("docs/fireplace-media/"),
++        "Evidence path is outside the reviewed tree",
++    )
++    path = root / relative
++    require(
++        path.resolve().is_relative_to((root / "docs/fireplace-media").resolve()),
++        "Evidence path escapes the reviewed tree",
++    )
++    require(not path.is_symlink(), "Evidence path must not be a symlink")
++    return path
++
++
++def unique_file(root: Path, name: str) -> Path:
++    """Require one actual immutable receipt, without silently choosing the newest."""
++    matches = list(root.rglob(name))
++    require(len(matches) == 1, "Missing or duplicate " + name)
++    return matches[0]
++
++
++def verify_visual(root: Path, bundle: Path, review: dict, duration: float) -> None:
++    """Require a real full-source room review and primary capture provenance."""
++    require(
++        review.get("real_recording") is True
++        and review.get("room_visible") is True
++        and review.get("manual_media_review_complete") is True,
++        "Actual capture and room review are incomplete",
++    )
++    require(
++        review.get("manual_short_repeat_observed") is False,
++        "Manual recurrence review is missing or rejects this recording",
++    )
++    require(
++        isinstance(review.get("reviewer"), str) and bool(review["reviewer"].strip()),
++        "Visual reviewer is missing",
++    )
++    stamp = datetime.fromisoformat(review["reviewed_at"])
++    require(stamp.tzinfo is not None, "Review timestamp must have an explicit timezone")
++    require(
++        type(review.get("reviewed_duration_seconds")) in (int, float)
++        and abs(review["reviewed_duration_seconds"] - duration) < 1,
++        "Visual review does not cover the actual complete input",
++    )
++    provenance = review.get("primary_capture_evidence")
++    require(
++        isinstance(provenance, list) and bool(provenance),
++        "Primary capture provenance is missing",
++    )
++    images = review.get("review_media")
++    require(
++        isinstance(images, list) and bool(images), "Actual reviewed images are missing"
++    )
++    first_receipt = min(bundle.rglob("audit/receipt.json"))
++    first_page = read(first_receipt)
++    room = first_page["results"][0]["room_review"]
++    sheet = unique_file(first_receipt.parent / "review", room["contact_sheet"])
++    full_room_sheet = False
++    for image in images:
++        require(isinstance(image, dict), "Invalid image evidence")
++        path = evidence_path(root, image["path"])
++        require(
++            path.resolve().is_relative_to(bundle.resolve()),
++            "Reviewed image is outside the actual audit bundle",
++        )
++        require(digest(path) == image["sha256"], "Reviewed image bytes differ")
++        require(image.get("actually_viewed") is True, "Image was not actually reviewed")
++        full_room_sheet |= (
++            image.get("kind") == "full_source_room_contact_sheet"
++            and path.resolve() == sheet.resolve()
++        )
++    require(
++        full_room_sheet,
++        "A publisher thumbnail or short prefix cannot admit a complete recording",
++    )
++
++
++def bundle_digest(bundle: Path) -> str:
++    """Seal exact historical receipt and review-media bytes without restamping them."""
++    rows = []
++    total = 0
++    for path in sorted(bundle.rglob("*")):
++        if not path.is_file():
++            continue
++        require(
++            path.resolve().is_relative_to(bundle.resolve()),
++            "Evidence escapes its bundle",
++        )
++        total += path.stat().st_size
++        require(total <= MAX_BUNDLE_BYTES, "Evidence bundle exceeds its budget")
++        rows.append([path.relative_to(bundle).as_posix(), digest(path)])
++    require(bool(rows), "Evidence bundle is empty")
++    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
++
++
++def compare_archive(bundle: Path, archive: Path) -> None:
++    """Match committed evidence to actual hosted artifact bytes."""
++    with zipfile.ZipFile(archive) as zipped:
++        members = zipped.infolist()
++        require(
++            sum(item.file_size for item in members) <= MAX_BUNDLE_BYTES,
++            "Hosted artifact expands beyond its budget",
++        )
++        for path in sorted(bundle.rglob("*")):
++            if not path.is_file():
++                continue
++            relative = path.relative_to(bundle).as_posix()
++            matches = [
++                item
++                for item in members
++                if item.filename == relative or item.filename.endswith("/" + relative)
++            ]
++            require(
++                len(matches) == 1, "Hosted artifact evidence is missing or ambiguous"
++            )
++            member = matches[0]
++            require(
++                member.file_size == path.stat().st_size <= MAX_BYTES,
++                "Hosted evidence length differs",
++            )
++            with zipped.open(member) as stream:
++                actual = stream.read(MAX_BYTES + 1)
++            require(
++                hashlib.sha256(actual).hexdigest() == digest(path),
++                "Evidence was not produced by the actual hosted run",
++            )
++
++
++def verify_origin(sync: ModuleType, pipeline: dict, review: dict, bundle: Path) -> None:
++    """Bind admission to a successful source job and its actual artifact."""
++    run_id = pipeline["run_id"]
++    require(
++        isinstance(run_id, str) and run_id.isdigit(), "Hosted audit run ID is invalid"
++    )
++    run = sync.api("actions/runs/" + run_id)
++    require(
++        run.get("path") == AUDIT_WORKFLOW
++        and run.get("head_sha") == pipeline["source_sha"]
++        and run.get("status") == "completed"
++        and run.get("repository", {}).get("full_name") == REPOSITORY
++        and run.get("head_repository", {}).get("full_name") == REPOSITORY,
++        "Actual hosted audit run does not match the evidence",
++    )
++    jobs = sync.api("actions/runs/" + run_id + "/jobs?filter=latest&per_page=100")[
++        "jobs"
++    ]
++    source_jobs = [
++        job for job in jobs if job.get("name") == "audit (" + review["youtube_id"] + ")"
++    ]
++    require(
++        len(source_jobs) == 1
++        and source_jobs[0].get("status") == "completed"
++        and source_jobs[0].get("conclusion") == "success",
++        "This source's actual hosted audit job did not succeed",
++    )
++    name = "fireplace-catalog-audit-" + review["youtube_id"] + "-" + run_id
++    artifacts = sync.api("actions/runs/" + run_id + "/artifacts?per_page=100")[
++        "artifacts"
++    ]
++    found = [item for item in artifacts if item["name"] == name]
++    require(
++        len(found) == 1 and found[0].get("expired") is False,
++        "Actual hosted evidence is missing or expired",
++    )
++    artifact = found[0]
++    require(
++        type(artifact["id"]) is int and artifact["id"] > 0,
++        "Artifact identity is invalid",
++    )
++    require(
++        0 < artifact["size_in_bytes"] <= MAX_ARTIFACT_BYTES,
++        "Hosted artifact exceeds its budget",
++    )
++    checksum = artifact.get("digest")
++    require(
++        isinstance(checksum, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", checksum),
++        "Hosted artifact has no actual digest",
++    )
++    gh = shutil.which("gh")
++    require(gh, "GitHub CLI is required to verify the actual artifact")
++    with tempfile.TemporaryDirectory(prefix="fireplace-proof-") as temporary:
++        archive = Path(temporary) / "proof.zip"
++        with archive.open("wb") as stream:
++            code = subprocess.run(  # noqa: S603 - fixed CLI and repository, no shell
++                [
++                    gh,
++                    "api",
++                    "repos/"
++                    + REPOSITORY
++                    + "/actions/artifacts/"
++                    + str(artifact["id"])
++                    + "/zip",
++                ],
++                stdout=stream,
++                stderr=subprocess.PIPE,
++                timeout=60,
++                check=False,
++            ).returncode
++        require(code == 0, "Actual hosted artifact download failed")
++        require(
++            archive.stat().st_size == artifact["size_in_bytes"],
++            "Hosted artifact length differs",
++        )
++        actual = hashlib.sha256(archive.read_bytes()).hexdigest()
++        require("sha256:" + actual == checksum, "Hosted artifact digest differs")
++        compare_archive(bundle, archive)
++
++
++def preserve_historical_admission(root: Path, source: dict) -> None:
++    """Retain exact reviewed history without claiming a fresh audit."""
++    admission = source["admission"]
++    path = evidence_path(root, admission["review_file"])
++    require(
++        digest(path) == admission["review_sha256"], "Historical visual decision changed"
++    )
++    review = read(path)
++    bundle = evidence_path(root, review["evidence_bundle"])
++    require(
++        bundle_digest(bundle) == admission["bundle_sha256"],
++        "Historical audit or viewed media changed",
++    )
++
++
++def verify_union(bundle: Path, review: dict) -> tuple[dict, dict]:
++    """Recompute the union from every original coarse/native page and input binding."""
++    pipeline = read(unique_file(bundle, "pipeline-receipt.json"))
++    require(
++        pipeline.get("schema") == "fireplace-catalog-audit/v1"
++        and pipeline.get("status") == "requires_visual_admission"
++        and pipeline.get("approved_for_catalog") is False
++        and pipeline.get("coverage_complete") is True
++        and pipeline.get("returncode") == 0,
++        "Pipeline evidence is blocked, partial or rejected",
++    )
++    manifest_path = unique_file(bundle, "input-manifest.json")
++    union_path = unique_file(bundle, "complete-coverage.json")
++    require(
++        digest(manifest_path)
++        == pipeline["input_manifest_sha256"]
++        == review["input_manifest_sha256"],
++        "Actual input-manifest binding differs",
++    )
++    require(
++        digest(union_path)
++        == pipeline["union_sha256"]
++        == review["complete_coverage_sha256"],
++        "Actual union binding differs",
++    )
++    manifest = read(manifest_path)
++    require(
++        len(manifest.get("candidates", [])) == 1,
++        "Admission must bind one complete recording",
++    )
++    candidate = manifest["candidates"][0]
++    require(
++        candidate["id"] == review["youtube_id"] == pipeline["candidate_id"],
++        "Recording identity differs",
++    )
++    require(
++        "source_range_seconds" not in candidate,
++        "A prefix cannot approve the complete public upload",
++    )
++    require(
++        candidate.get("url")
++        == "https://www.youtube.com/watch?v=" + review["youtube_id"],
++        "Original public source differs",
++    )
++    audits = sorted(bundle.rglob("audit/receipt.json"))
++    natives = sorted(bundle.rglob("native/confirmation-receipt.json"))
++    require(
++        bool(audits) and len(audits) <= MAX_PAGES,
++        "Missing or over-budget full audit pages",
++    )
++    merger = module(
++        Path(__file__).with_name("merge_fireplace_pages.py"), "admission_pages"
++    )
++    union = merger.merge_receipts(audits, natives)
++    stored = read(union_path)
++    require(
++        stored.get("coverage_complete") is True and union["coverage_complete"] is True,
++        "Native coverage is incomplete",
++    )
++    for key in (
++        "analysis_source_sha",
++        "audit_script_sha256",
++        "manifest_sha256",
++        "confirmation_script_sha256",
++        "validator_script_sha256",
++        "pages",
++        "results",
++        "approved_for_catalog",
++    ):
++        require(
++            stored.get(key) == union[key],
++            "Stored union differs from the original native pages",
++        )
++    require(
++        union["analysis_source_sha"] == pipeline["source_sha"],
++        "Pipeline and analysis revisions differ",
++    )
++    require(
++        all(page["run_id"] == pipeline["run_id"] for page in union["pages"]),
++        "Pages come from another hosted run",
++    )
++    require(len(union["results"]) == 1, "Unexpected source set")
++    result = union["results"][0]
++    require(
++        result["status"] == "awaiting_manual_capture_and_room_review",
++        "Full native audit found a prohibited repeat",
++    )
++    return pipeline, result
++
++
++def admitted_source(root: Path, review_path: Path, *, verify_hosted: bool) -> dict:
++    """Build a new selectable source only from complete, bound and viewed evidence."""
++    review = read(review_path)
++    require(
++        review.get("schema") == "fireplace-visual-admission/v1",
++        "Unsupported visual admission schema",
++    )
++    ident = review.get("youtube_id")
++    require(
++        isinstance(ident, str) and VIDEO_ID.fullmatch(ident),
++        "Invalid reviewed recording ID",
++    )
++    bundle = evidence_path(root, review["evidence_bundle"])
++    pipeline, result = verify_union(bundle, review)
++    duration = result["duration_seconds"]
++    verify_visual(root, bundle, review, duration)
++    sync = module(
++        root / "scripts/host/ha_kodi_fireplace_catalog_sync.py", "admission_catalog"
++    )
++    if verify_hosted:
++        verify_origin(sync, pipeline, review, bundle)
++    relative = review_path.relative_to(root).as_posix()
++    loops = {
++        name: result["tracks"][track]["confirmed_shortest_lag_seconds"] or "none"
++        for name, track in (
++            ("video_loop_seconds", "video_analysis"),
++            ("audio_loop_seconds", "audio_analysis"),
++        )
++    }
++    source = {
++        "id": "youtube-" + ident,
++        "kind": "youtube",
++        "youtube_id": ident,
++        "source": "https://www.youtube.com/watch?v=" + ident,
++        "content_id": "recording-" + ident,
++        "title": review["title"],
++        "duration_seconds": duration,
++        "selectable": True,
++        "themes": review["themes"],
++        "tags": review.get("tags", []),
++        "theme_evidence": [relative],
++        "scene_family": review["scene_family"],
++        "scene_family_evidence": [relative],
++        "verification": {
++            "status": "approved",
++            "real_recording": True,
++            "room_visible": True,
++            **loops,
++            "reviewed_at": review["reviewed_at"],
++            "evidence": [
++                relative,
++                review["evidence_bundle"] + "/complete-coverage.json",
++            ],
++            "limitations": (
++                "Full native proposal coverage and actual capture/room review. "
++                "Retimed or layered edits cannot be mathematically excluded."
++            ),
++        },
++        "admission": {
++            "review_file": relative,
++            "review_sha256": digest(review_path),
++            "bundle_sha256": bundle_digest(bundle),
++            "audit_run_id": pipeline["run_id"],
++            "analysis_source_sha": pipeline["source_sha"],
++            "evidence": [relative],
++        },
++    }
++    sync.validate_selected(source)
++    sync.validate_addition(source)
++    return source
++
++
++def known_previous(root: Path, previous: Path | None, source_sha: str | None) -> dict:
++    """Accept historical exemptions only from actual successful main catalog CI."""
++    if previous is None:
++        return {}
++    require(
++        isinstance(source_sha, str) and re.fullmatch(r"[a-f0-9]{40}", source_sha),
++        "Previous release revision is missing",
++    )
++    raw = previous.read_bytes()
++    old = read(previous)
++    selected = {row["id"]: row for row in old["sources"] if row.get("selectable")}
++    if all(ident in LEGACY_OWNERS or ident in LEGACY_CACHES for ident in selected):
++        return selected
++    sync = module(
++        root / "scripts/host/ha_kodi_fireplace_catalog_sync.py", "previous_catalog"
++    )
++    require(
++        raw == sync.fetch(sync.RAW_ROOT + "/" + source_sha + "/" + sync.CATALOG_PATH),
++        "Previous catalog differs from immutable source",
++    )
++    workflow_id = sync.trusted_workflow_id()
++    runs = sync.api(
++        "actions/workflows/"
++        + str(workflow_id)
++        + "/runs?event=push&status=success&per_page=10&head_sha="
++        + source_sha
++    )["workflow_runs"]
++    for run in runs:
++        try:
++            sync.check_run(run, source_sha, workflow_id, main_only=True)
++        except ValueError:
++            continue
++        return selected
++    message = "Previous catalog has no successful main release validation"
++    raise ValueError(message)
++
++
++def verify_catalog(
++    root: Path, data: dict, *, verify_hosted: bool, previous: dict | None = None
++) -> dict:
++    """Retain approved exact history; every new or changed source needs full proof."""
++    sync = module(
++        root / "scripts/host/ha_kodi_fireplace_catalog_sync.py", "release_catalog"
++    )
++    sync.validate_catalog(data)
++    selected = [source for source in data["sources"] if source.get("selectable")]
++    new, retained = [], []
++    previous = previous or {}
++    for source in selected:
++        ident = source["id"]
++        if ident in LEGACY_OWNERS:
++            require(
++                source.get("selection", {}).get("basis") == "user_selected",
++                "Legacy owner choice was relabeled as a machine approval",
++            )
++        elif ident in LEGACY_CACHES:
++            require(
++                source.get("sha256") == LEGACY_CACHES[ident],
++                "Legacy cache bytes changed without coordinated media admission",
++            )
++        elif source == previous.get(ident):
++            preserve_historical_admission(root, source)
++            retained.append(ident)
++        else:
++            path = evidence_path(root, source.get("admission", {})["review_file"])
++            require(
++                source == admitted_source(root, path, verify_hosted=verify_hosted),
++                "Catalog claims differ from actual reviewed audit evidence",
++            )
++            new.append(ident)
++    return {
++        "source_count": len(data["sources"]),
++        "selectable_recordings": len({x["content_id"] for x in selected}),
++        "selectable_scene_families": len({x["scene_family"] for x in selected}),
++        "new_audited_recording_ids": new,
++        "retained_audited_recording_ids": retained,
++        "owner_exception_ids": sorted(
++            x["id"] for x in selected if x["id"] in LEGACY_OWNERS
++        ),
++    }
++
++
++def propose(
++    root: Path, catalog: dict, raw: bytes, *, verify_hosted: bool
++) -> tuple[dict, list[str]]:
++    """Build catalog growth from visual decisions already reviewed in git."""
++    registry = read(root / "scripts/ci/fireplace-visual-admissions.json")
++    require(
++        registry.get("version") == 1 and isinstance(registry.get("reviews"), list),
++        "Invalid visual admission registry",
++    )
++    known = {source["id"]: index for index, source in enumerate(catalog["sources"])}
++    additions = []
++    for relative in registry["reviews"]:
++        path = evidence_path(root, relative)
++        review = read(path)
++        ident = "youtube-" + review["youtube_id"]
++        position = known.get(ident)
++        if position is not None and catalog["sources"][position].get("selectable"):
++            continue
++        source = admitted_source(root, path, verify_hosted=verify_hosted)
++        if position is None:
++            known[ident] = len(catalog["sources"])
++            catalog["sources"].append(source)
++        else:
++            previous = {"sources": [catalog["sources"][position]]}
++            sync = module(
++                root / "scripts/host/ha_kodi_fireplace_catalog_sync.py",
++                "promote_catalog",
++            )
++            sync.preserve_installed(previous, {"sources": [source]})
++            catalog["sources"][position] = source
++        additions.append(ident)
++    if additions:
++        catalog["catalog_generation"] += 1
++        catalog["previous_catalog_sha256"] = hashlib.sha256(raw).hexdigest()
++    return catalog, additions
++
++
++def main() -> int:
++    """Produce data artifacts and print the private log at both boundaries."""
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("action", choices=("verify", "propose"))
++    parser.add_argument("--root", type=Path, default=Path(__file__).parents[2])
++    parser.add_argument("--output", type=Path, required=True)
++    parser.add_argument("--previous-catalog", type=Path)
++    parser.add_argument("--previous-sha")
++    args = parser.parse_args()
++    descriptor, log_path = tempfile.mkstemp(
++        prefix="fireplace-catalog-admission-", suffix=".log"
++    )
++    with os.fdopen(descriptor, "w") as stream:
++
++        def emit(value: dict) -> None:
++            value["autolog"] = log_path
++            line = json.dumps(value, ensure_ascii=False) + "\n"
++            stream.write(line)
++            stream.flush()
++            sys.stdout.write(line)
++            sys.stdout.flush()
++
++        emit({"stage": "start", "action": args.action})
++        code = 0
++        try:
++            root = args.root.resolve()
++            catalog_path = root / "scripts/host/kodi_fireplaces.json"
++            raw = catalog_path.read_bytes()
++            catalog = read(catalog_path)
++            previous = known_previous(root, args.previous_catalog, args.previous_sha)
++            added = []
++            if args.action == "propose":
++                catalog, added = propose(root, catalog, raw, verify_hosted=True)
++            summary = verify_catalog(
++                root, catalog, verify_hosted=True, previous=previous
++            )
++            args.output.mkdir(parents=True, exist_ok=True)
++            output = args.output / "kodi_fireplaces.json"
++            encoded = (
++                (json.dumps(catalog, ensure_ascii=False, indent=2) + "\n").encode()
++                if added
++                else raw
++            )
++            output.write_bytes(encoded)
++            receipt = {
++                "schema": "fireplace-catalog-release/v1",
++                "source_sha": os.environ.get("GITHUB_SHA"),
++                "run_id": os.environ.get("GITHUB_RUN_ID"),
++                "catalog_sha256": digest(output),
++                "catalog_generation": catalog["catalog_generation"],
++                "added_recording_ids": added,
++                "requires_normal_review_and_merge": bool(added),
++                **summary,
++            }
++            (args.output / "catalog-release-receipt.json").write_text(
++                json.dumps(receipt, ensure_ascii=False, indent=2) + "\n"
++            )
++            outcome = {"stage": "complete", **receipt}
++        except (OSError, ValueError, KeyError, TypeError) as error:
++            code = 1
++            outcome = {
++                "stage": "failed",
++                "error_class": type(error).__name__,
++                "reason": str(error),
++            }
++        emit({**outcome, "returncode": code})
++    return code
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/ci/discover_fireplace_media.py b/scripts/ci/discover_fireplace_media.py
+index 370f0f1..42449c3 100755
+--- a/scripts/ci/discover_fireplace_media.py
++++ b/scripts/ci/discover_fireplace_media.py
+@@ -302,7 +302,7 @@ result_items = ambient.result_items
+ 
+ def index_sources() -> list[str]:
+     """Use the shared fireplace profile's fixed feeds and comparable-room queries."""
+-    return ambient.index_sources(ambient.FIREPLACES)
++    return ambient.index_sources(ambient.fireplace_profile(datetime.now(UTC).date()))
+ 
+ 
+ scan_index = ambient.scan_index
+@@ -367,7 +367,7 @@ def discover(
+     indexed, errors, groups = {}, [], []
+     for url in index_sources():
+         try:
+-            items = scan_index(client.get(url), url)
++            items = ambient.fireplace_index_items(scan_index(client.get(url), url))
+             groups.append(items)
+             for item in items:
+                 indexed.setdefault(item["id"], item)
+diff --git a/scripts/ci/fireplace-audit-intake.json b/scripts/ci/fireplace-audit-intake.json
+new file mode 100644
+index 0000000..444048a
+--- /dev/null
++++ b/scripts/ci/fireplace-audit-intake.json
+@@ -0,0 +1,90 @@
++{
++  "schema_version": 1,
++  "candidates": [
++    {
++      "id": "uC0PQg8SxRY",
++      "url": "https://www.youtube.com/watch?v=uC0PQg8SxRY",
++      "title": "OKMEDIA — abandoned ocean-view fireplace",
++      "duration_seconds": 5508,
++      "fire_roi": [
++        0.56,
++        0.34,
++        0.38,
++        0.61
++      ],
++      "provenance_status": "candidate",
++      "capture_evidence": [
++        "https://www.youtube.com/watch?v=uC0PQg8SxRY"
++      ],
++      "themes": [],
++      "tags": [
++        "coast",
++        "stone",
++        "ruined_room"
++      ],
++      "scene_family": "okmedia-ocean-view-room",
++      "notes": "Publisher identifies Palamutbuku, Datca, and original real-time capture with no loops or AI. The public thumbnail shows a fireplace and two sea-facing windows. Full AV and complete room review are still required; these claims do not approve the source."
++    },
++    {
++      "id": "-vhFO4zcaWw",
++      "url": "https://www.youtube.com/watch?v=-vhFO4zcaWw",
++      "title": "OKMEDIA — Christmas living-room fireplace",
++      "duration_seconds": 9808,
++      "fire_roi": [
++        0.47,
++        0.52,
++        0.19,
++        0.44
++      ],
++      "provenance_status": "candidate",
++      "capture_evidence": [
++        "https://www.youtube.com/watch?v=-vhFO4zcaWw"
++      ],
++      "themes": [
++        "christmas"
++      ],
++      "tags": [
++        "living_room",
++        "tree",
++        "white_hearth"
++      ],
++      "scene_family": "okmedia-christmas-white-hearth",
++      "notes": "Publisher states a real living-room fireplace and natural crackle. Thumbnail visibly shows a Christmas tree, stockings and a wreath. Full AV, real capture and room review remain unverified."
++    },
++    {
++      "id": "eNT5GJbujZg",
++      "url": "https://www.youtube.com/watch?v=eNT5GJbujZg",
++      "title": "Norwegian Fireplace and Campfire — birch fire in wooden shelter",
++      "duration_seconds": 4850,
++      "fire_roi": [
++        0.3,
++        0.08,
++        0.42,
++        0.82
++      ],
++      "provenance_status": "candidate",
++      "capture_evidence": [
++        "https://www.youtube.com/watch?v=eNT5GJbujZg"
++      ],
++      "themes": [],
++      "tags": [
++        "wooden_shelter",
++        "nordic",
++        "birch",
++        "campfire"
++      ],
++      "scene_family": "norwegian-birch-shelter",
++      "notes": "Publisher describes real-time dual-microphone recording in a Norwegian wooden gapahuk with refills and final extinguishing, no AI, edits or loops. The thumbnail shows wooden walls and an open fire pit. Room/framing suitability and full AV still require review."
++    }
++  ],
++  "exclusions": [
++    {
++      "id": "IoNE2dycFkA",
++      "reason": "Inspected public thumbnail is a tight fire close-up; surrounding room/wall framing is not established."
++    },
++    {
++      "id": "JPLIFfltJcM",
++      "reason": "Actual public watch metadata contains an altered/generated disclosure. It remains excluded under the strict new-admission policy."
++    }
++  ]
++}
+diff --git a/scripts/ci/fireplace-visual-admissions.json b/scripts/ci/fireplace-visual-admissions.json
+new file mode 100644
+index 0000000..0e78b01
+--- /dev/null
++++ b/scripts/ci/fireplace-visual-admissions.json
+@@ -0,0 +1,5 @@
++{
++  "version": 1,
++  "reviews": [],
++  "policy": "Only actual full hosted/native/union evidence plus independently viewed room and capture provenance can be registered. A candidate, provider failure, thumbnail or partial sample never grants admission."
++}
+diff --git a/scripts/ci/phone_runtime_artifact.py b/scripts/ci/phone_runtime_artifact.py
+index f3faf19..6b3455c 100644
+--- a/scripts/ci/phone_runtime_artifact.py
++++ b/scripts/ci/phone_runtime_artifact.py
+@@ -63,6 +63,7 @@ HOST_MODULES = (
+     "ha_host_airplay.py",
+     "ha_host_airplay_intent.py",
+     "ha_kodi_fireplace.py",
++    "ha_kodi_fireplace_catalog_sync.py",
+     "ha_kodi_fireplace_rotation.py",
+     "ha_kodi_fireplace_policy.py",
+     "ha_kodi_fireplace_readiness.py",
+@@ -95,6 +96,9 @@ EXTRA_SOURCE = {
+     "tests/fireplace_media/fixtures/guinea-pig-playback-before.json",
+     "scripts/host/guinea_pig_discover.py",
+     "docs/kodi-phone-casting.md",
++    "docs/fireplace-catalog-growth.md",
++    "scripts/host/systemd/ha-fireplace-catalog-sync.service",
++    "scripts/host/systemd/ha-fireplace-catalog-sync.timer",
+     "docs/kodi-phone-favourite.json",
+     "scripts/ci/phone_runtime_artifact.py",
+     ".github/workflows/kodi-phone-artifact.yml",
+diff --git a/scripts/ci/prepare_fireplace_audit.py b/scripts/ci/prepare_fireplace_audit.py
+new file mode 100755
+index 0000000..59e0e28
+--- /dev/null
++++ b/scripts/ci/prepare_fireplace_audit.py
+@@ -0,0 +1,208 @@
++#!/usr/bin/env python3
++# Copyright (c) 2026 alex-mextner
++"""Turn bounded discovery history into actual audit work, never playback approval."""
++
++from __future__ import annotations
++
++import argparse
++import importlib.util
++import json
++import os
++import re
++import sys
++import tempfile
++from collections import Counter
++from datetime import UTC, datetime
++from pathlib import Path
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    from types import ModuleType
++
++VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
++MAX_BYTES = 2 * 1024**2
++MAX_AUDITS = 2
++MAX_DURATION = 24 * 3600
++
++
++def ambient_module() -> ModuleType:
++    """Reuse the household discovery fairness rule."""
++    path = Path(__file__).parents[1] / "host/ha_host_ambient_media.py"
++    spec = importlib.util.spec_from_file_location("catalog_ambient", path)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++def queued_candidate(row: dict) -> dict | None:
++    """Keep metadata unknowns and human rejection out of runnable complete audits."""
++    ident = row.get("youtube_id")
++    verification = row.get("verification", {})
++    duration = row.get("duration_seconds")
++    if not isinstance(ident, str) or not VIDEO_ID.fullmatch(ident):
++        return None
++    if row.get("selectable") is not False or not isinstance(verification, dict):
++        return None
++    if verification.get("status") != "candidate":
++        return None
++    reasons = row.get("reasons", [])
++    if not isinstance(reasons, list) or "creator_ai_disclosure" in reasons:
++        return None
++    if type(duration) not in (int, float) or not 0 < duration <= MAX_DURATION:
++        return None
++    return {
++        "id": ident,
++        "url": "https://www.youtube.com/watch?v=" + ident,
++        "title": row.get("title") or ident,
++        "duration_seconds": duration,
++        "fire_roi": [0, 0, 1, 1],
++        "provenance_status": "candidate",
++        "capture_evidence": ["https://www.youtube.com/watch?v=" + ident],
++        "discovery_origin": row.get("discovery_origin"),
++        "metadata_checked_at": row.get("metadata_checked_at"),
++        "notes": (
++            "Automatic full-scene sampling region includes the whole image. "
++            "Actual fire visibility, camera provenance, themes and full review "
++            "remain mandatory after native analysis. Metadata grants no approval."
++        ),
++    }
++
++
++def discovered_candidates(queue: dict, known: set[str]) -> list[dict]:
++    """Read unique eligible queue rows while retaining the input unchanged."""
++    rows = queue.get("candidates", [])
++    if queue.get("version", 1) != 1 or not isinstance(rows, list):
++        message = "Unsupported discovery history; preserve it unchanged"
++        raise ValueError(message)
++    counts = Counter(row.get("youtube_id") for row in rows if isinstance(row, dict))
++    found = []
++    for row in rows:
++        if not isinstance(row, dict):
++            continue
++        candidate = queued_candidate(row)
++        if candidate and counts[candidate["id"]] == 1 and candidate["id"] not in known:
++            found.append(candidate)
++    return found
++
++
++def rotate_group(rows: list[dict], turn: int) -> list[dict]:
++    """Advance a bounded group's starting position without rewriting history."""
++    if not rows:
++        return []
++    offset = turn % len(rows)
++    return [{"id": row["id"]} for row in rows[offset:] + rows[:offset]]
++
++
++def choose_ids(
++    groups: list[list[dict]], known: set[str], requested: list[str] | None, turn: int
++) -> list[str]:
++    """Keep manual nominations inside runnable intake and otherwise share fairness."""
++    if requested:
++        ids = list(dict.fromkeys(requested))
++        available = {row["id"] for group in groups for row in group}
++        if len(ids) > MAX_AUDITS or not set(ids) <= available:
++            message = "Requested ID is not in the current runnable intake"
++            raise ValueError(message)
++        return ids
++    chosen = ambient_module().select_unseen(
++        [rotate_group(group, turn) for group in groups],
++        known,
++        limit=MAX_AUDITS,
++        cursor=turn % len(groups),
++    )
++    return [row["id"] for row in chosen]
++
++
++def prepare(
++    queue: dict,
++    intake: dict,
++    catalog: dict,
++    *,
++    requested: list[str] | None = None,
++    turn: int = 0,
++) -> dict:
++    """Send actual queue rows and curated leads to the same bounded audit."""
++    known = {
++        source["youtube_id"]
++        for source in catalog["sources"]
++        if source.get("youtube_id")
++    }
++    discovered = discovered_candidates(queue, known)
++    curated = [dict(row) for row in intake["candidates"] if row["id"] not in known]
++    # Source-specific reviewed ROIs replace the same ID's automatic full frame.
++    by_id = {row["id"]: row for row in [*discovered, *curated]}
++    ids = choose_ids([discovered, curated], known, requested, turn)
++    return {
++        "schema_version": 1,
++        "candidates": [by_id[ident] for ident in ids],
++        "selection": {
++            "discovery_rows": len(queue.get("candidates", [])),
++            "runnable_discovery_rows": len(discovered),
++            "curated_rows": len(curated),
++            "selected_ids": ids,
++            "maximum_audits": MAX_AUDITS,
++            "metadata_grants_approval": False,
++        },
++    }
++
++
++def read(path: Path) -> dict:
++    """Read bounded JSON inputs from the fixed checkout or immutable queue snapshot."""
++    if path.stat().st_size > MAX_BYTES:
++        message = "Discovery history exceeds the 2 MiB input budget"
++        raise ValueError(message)
++    data = json.loads(path.read_text())
++    if not isinstance(data, dict):
++        message = "Input must be a JSON object"
++        raise TypeError(message)
++    return data
++
++
++def main() -> int:
++    """Preserve an observable selection receipt and private start/end autolog."""
++    parser = argparse.ArgumentParser(description=__doc__)
++    for name in ("queue", "intake", "catalog", "output"):
++        parser.add_argument("--" + name, type=Path, required=True)
++    parser.add_argument("--requested", action="append")
++    parser.add_argument(
++        "--turn", type=int, default=datetime.now(UTC).date().toordinal() // 7
++    )
++    args = parser.parse_args()
++    descriptor, log_path = tempfile.mkstemp(
++        prefix="fireplace-audit-selection-", suffix=".log"
++    )
++    with os.fdopen(descriptor, "w") as stream:
++
++        def emit(value: dict) -> None:
++            value["autolog"] = log_path
++            line = json.dumps(value, ensure_ascii=False) + "\n"
++            stream.write(line)
++            stream.flush()
++            sys.stdout.write(line)
++            sys.stdout.flush()
++
++        emit({"stage": "start"})
++        code = 0
++        try:
++            result = prepare(
++                read(args.queue),
++                read(args.intake),
++                read(args.catalog),
++                requested=args.requested,
++                turn=args.turn,
++            )
++            args.output.parent.mkdir(parents=True, exist_ok=True)
++            args.output.write_text(
++                json.dumps(result, ensure_ascii=False, indent=2) + "\n"
++            )
++            args.output.chmod(0o600)
++            outcome = {"stage": "complete", **result["selection"]}
++        except (OSError, ValueError, KeyError, TypeError) as error:
++            code = 1
++            outcome = {"stage": "failed", "error_class": type(error).__name__}
++        emit({**outcome, "returncode": code})
++    return code
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/ci/publish_fireplace_catalog.py b/scripts/ci/publish_fireplace_catalog.py
+new file mode 100755
+index 0000000..4495cce
+--- /dev/null
++++ b/scripts/ci/publish_fireplace_catalog.py
+@@ -0,0 +1,245 @@
++#!/usr/bin/env python3
++# Copyright (c) 2026 alex-mextner
++"""Publish reviewed catalog additions as a normal PR; never merge or deploy code."""
++
++from __future__ import annotations
++
++import argparse
++import base64
++import hashlib
++import importlib.util
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++REPOSITORY = "alex-mextner/ha-configs-rs-bg-spomenik"
++WORKFLOW = ".github/workflows/fireplace-catalog.yml"
++CATALOG = "scripts/host/kodi_fireplaces.json"
++MAX_BYTES = 2 * 1024**2
++
++
++def require(condition: object, reason: str) -> None:
++    """Fail closed on a changed release rather than overwriting newer work."""
++    if not condition:
++        raise ValueError(reason)
++
++
++def api(endpoint: str, body: dict | None = None) -> dict | list | None:
++    """Use the existing workflow identity only for the fixed repository."""
++    gh = shutil.which("gh")
++    require(gh, "GitHub CLI is unavailable")
++    command = [gh, "api", "repos/" + REPOSITORY + "/" + endpoint]
++    options = {"text": True, "capture_output": True, "timeout": 30}
++    if body is not None:
++        command += ["--method", "POST", "--input", "-"]
++        options["input"] = json.dumps(body)
++    result = subprocess.run(command, check=False, **options)  # noqa: S603 - fixed CLI, no shell
++    require(
++        result.returncode == 0,
++        "GitHub operation failed; preserve the proposal artifact",
++    )
++    require(
++        len(result.stdout.encode()) <= MAX_BYTES, "GitHub response exceeds the budget"
++    )
++    return json.loads(result.stdout) if result.stdout.strip() else None
++
++
++def validate_run(run: dict, source_sha: str) -> None:
++    """Require successful actual release CI on this repository's immutable main."""
++    require(
++        re.fullmatch(r"[a-f0-9]{40}", source_sha)
++        and run.get("path") == WORKFLOW
++        and run.get("head_sha") == source_sha
++        and run.get("head_branch") == "main"
++        and run.get("event") == "push"
++        and run.get("status") == "completed"
++        and run.get("conclusion") == "success"
++        and run.get("repository", {}).get("full_name") == REPOSITORY
++        and run.get("head_repository", {}).get("full_name") == REPOSITORY,
++        "Proposal did not come from the trusted successful main catalog workflow",
++    )
++
++
++def fresh_main(source_sha: str) -> None:
++    """Do not base a generated change on a main revision that already moved."""
++    actual = api("git/ref/heads/main")["object"]["sha"]
++    require(
++        actual == source_sha,
++        "Main advanced; a later catalog run must regenerate this proposal",
++    )
++
++
++def proposal(root: Path, artifact: Path) -> tuple[bytes, list[str], dict]:
++    """Recompute data with trusted checkout code and compare the actual CI artifact."""
++    path = root / "scripts/ci/admit_fireplace_catalog.py"
++    spec = importlib.util.spec_from_file_location("publish_admission", path)
++    admission = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(admission)
++    raw = (root / CATALOG).read_bytes()
++    require(len(raw) <= MAX_BYTES, "Catalog exceeds the budget")
++    original = json.loads(raw)
++    previous = {row["id"]: row for row in original["sources"] if row.get("selectable")}
++    candidate, additions = admission.propose(root, original, raw, verify_hosted=True)
++    summary = admission.verify_catalog(
++        root, candidate, verify_hosted=True, previous=previous
++    )
++    encoded = (
++        (json.dumps(candidate, ensure_ascii=False, indent=2) + "\n").encode()
++        if additions
++        else raw
++    )
++    matches = list(artifact.rglob("catalog-proposal/kodi_fireplaces.json"))
++    require(
++        len(matches) == 1, "Actual catalog proposal artifact is missing or ambiguous"
++    )
++    require(
++        matches[0].stat().st_size <= MAX_BYTES and matches[0].read_bytes() == encoded,
++        "Recomputed proposal differs from the successful CI artifact",
++    )
++    return encoded, additions, summary
++
++
++def create_branch(source_sha: str, raw: bytes, digest: str) -> str:
++    """Create one data-only commit; never force a branch or write main."""
++    branch = "automation/fireplace-catalog-" + digest[:16]
++    refs = api("git/matching-refs/heads/" + branch)
++    existing = [item for item in refs if item["ref"] == "refs/heads/" + branch]
++    if existing:
++        metadata = api("contents/" + CATALOG + "?ref=" + existing[0]["object"]["sha"])
++        require(
++            metadata.get("encoding") == "base64",
++            "Existing proposal content is unsupported",
++        )
++        present = base64.b64decode("".join(metadata["content"].split()), validate=True)
++        require(
++            present == raw, "Existing proposal branch has newer or different content"
++        )
++        return branch
++    commit = api("git/commits/" + source_sha)
++    blob = api(
++        "git/blobs", {"content": base64.b64encode(raw).decode(), "encoding": "base64"}
++    )
++    tree = api(
++        "git/trees",
++        {
++            "base_tree": commit["tree"]["sha"],
++            "tree": [
++                {"path": CATALOG, "mode": "100644", "type": "blob", "sha": blob["sha"]}
++            ],
++        },
++    )
++    changed = api(
++        "git/commits",
++        {
++            "message": "Admit visually reviewed fireplace recordings",
++            "tree": tree["sha"],
++            "parents": [source_sha],
++        },
++    )
++    fresh_main(source_sha)
++    api("git/refs", {"ref": "refs/heads/" + branch, "sha": changed["sha"]})
++    return branch
++
++
++def publish(root: Path, artifact: Path, run_id: str, source_sha: str) -> dict:
++    """Create a reviewable PR and request its ordinary catalog validation."""
++    require(run_id.isdigit(), "Release run identity is invalid")
++    validate_run(api("actions/runs/" + run_id), source_sha)
++    fresh_main(source_sha)
++    raw, additions, summary = proposal(root, artifact)
++    if not additions:
++        return {"status": "no_reviewed_additions", **summary}
++    branch = create_branch(source_sha, raw, hashlib.sha256(raw).hexdigest())
++    fresh_main(source_sha)
++    existing = api("pulls?state=open&base=main&head=alex-mextner:" + branch)
++    require(len(existing) <= 1, "Multiple proposal PRs are ambiguous")
++    body = (
++        "This adds "
++        + str(len(additions))
++        + " recordings from committed visual admissions.\n\n"
++        "Full input/native/union evidence and actual viewed media were bound to the "
++        "successful source artifacts before this proposal. Owner selections, "
++        "cache identities and runtime history remain preserved.\n\n"
++        "New recordings: " + ", ".join(additions) + ".\n\n"
++        "Catalog generation and predecessor hash advance together. This requires "
++        "normal review and merge; automation does not merge it. After merge "
++        "and successful catalog CI, the installed timer refreshes data for the "
++        "next ordinary selection without controlling playback.\n\n"
++        "Source CI: https://github.com/" + REPOSITORY + "/actions/runs/" + run_id
++    )
++    pull = (
++        existing[0]
++        if existing
++        else api(
++            "pulls",
++            {
++                "title": "Admit reviewed fireplace recordings",
++                "body": body,
++                "head": branch,
++                "base": "main",
++                "draft": True,
++            },
++        )
++    )
++    # GITHUB_TOKEN-generated PR events do not trigger another workflow. An
++    # explicit dispatch requests real CI without claiming a push or a merge.
++    api("actions/workflows/fireplace-catalog.yml/dispatches", {"ref": branch})
++    return {
++        "status": "reviewable_draft_pr",
++        "url": pull["html_url"],
++        "added_recording_ids": additions,
++        **summary,
++    }
++
++
++def main() -> int:
++    """Print private start/end receipts without exposing API credentials."""
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--root", type=Path, default=Path(__file__).parents[2])
++    parser.add_argument("--artifact", type=Path, required=True)
++    parser.add_argument("--run-id", required=True)
++    parser.add_argument("--source-sha", required=True)
++    args = parser.parse_args()
++    descriptor, log_path = tempfile.mkstemp(
++        prefix="fireplace-catalog-publish-", suffix=".log"
++    )
++    with os.fdopen(descriptor, "w") as stream:
++
++        def emit(value: dict) -> None:
++            value["autolog"] = log_path
++            line = json.dumps(value, ensure_ascii=False) + "\n"
++            stream.write(line)
++            stream.flush()
++            sys.stdout.write(line)
++            sys.stdout.flush()
++
++        emit({"stage": "start"})
++        code = 0
++        try:
++            outcome = publish(
++                args.root.resolve(), args.artifact, args.run_id, args.source_sha
++            )
++        except (
++            OSError,
++            ValueError,
++            KeyError,
++            TypeError,
++            subprocess.SubprocessError,
++        ) as error:
++            code = 1
++            outcome = {
++                "status": "deferred",
++                "error_class": type(error).__name__,
++                "reason": str(error),
++            }
++        emit({"stage": "end", "returncode": code, **outcome})
++    return code
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/ci/run_fireplace_catalog_audit.py b/scripts/ci/run_fireplace_catalog_audit.py
+new file mode 100755
+index 0000000..07a50cf
+--- /dev/null
++++ b/scripts/ci/run_fireplace_catalog_audit.py
+@@ -0,0 +1,332 @@
++#!/usr/bin/env python3
++# Copyright (c) 2026 alex-mextner
++"""Run public acquisition, complete coarse/native pages and review evidence in CI."""
++
++from __future__ import annotations
++
++import argparse
++import hashlib
++import importlib.util
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import time
++from datetime import UTC, datetime
++from pathlib import Path
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    from types import ModuleType
++
++VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
++MAX_PAGES = 4
++REGION_COMPONENTS = 4
++MAX_SOURCE_BYTES = 900 * 1024**2
++
++
++def digest(path: Path) -> str:
++    """Hash actual immutable input bytes without loading the media in memory."""
++    result = hashlib.sha256()
++    with path.open("rb") as stream:
++        for block in iter(lambda: stream.read(1024**2), b""):
++            result.update(block)
++    return result.hexdigest()
++
++
++def save(path: Path, value: dict) -> None:
++    """Retain a bounded readable receipt."""
++    path.parent.mkdir(parents=True, exist_ok=True)
++    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
++    path.chmod(0o600)
++
++
++def validate_region(roi: object) -> None:
++    """Require a finite positive fire region wholly inside the original frame."""
++    if not isinstance(roi, list) or len(roi) != REGION_COMPONENTS:
++        msg = "A reviewed fire region is required"
++        raise ValueError(msg)
++    if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in roi):
++        msg = "Invalid fire region"
++        raise ValueError(msg)
++    if roi[2] <= 0 or roi[3] <= 0 or roi[0] + roi[2] > 1 or roi[1] + roi[3] > 1:
++        msg = "Fire region exceeds the frame"
++        raise ValueError(msg)
++
++
++def selected_candidate(manifest: dict, ident: str) -> dict:
++    """Admit only a fixed public YouTube ID and a complete bounded analysis request."""
++    if not VIDEO_ID.fullmatch(ident):
++        msg = "Invalid candidate identity"
++        raise ValueError(msg)
++    matches = [x for x in manifest.get("candidates", []) if x.get("id") == ident]
++    if len(matches) != 1:
++        msg = "Candidate is missing or duplicated"
++        raise ValueError(msg)
++    item = matches[0]
++    if any(
++        key in item for key in ("input_files", "input_metadata", "source_range_seconds")
++    ):
++        message = "Public intake requires a complete original recording"
++        raise ValueError(message)
++    if item.get("url") != "https://www.youtube.com/watch?v=" + ident:
++        msg = "Only the fixed public watch URL is supported"
++        raise ValueError(msg)
++    duration = item.get("duration_seconds")
++    if type(duration) not in (int, float) or not 0 < duration <= 24 * 3600:
++        msg = "Complete source duration is required"
++        raise ValueError(msg)
++    validate_region(item.get("fire_roi"))
++    if item.get("provenance_status") != "candidate":
++        msg = "Intake must not claim automatic approval"
++        raise ValueError(msg)
++    return dict(item)
++
++
++def load_sibling(name: str) -> ModuleType:
++    """Use the same released proposer and native checker as existing caches."""
++    path = Path(__file__).with_name(name + ".py")
++    spec = importlib.util.spec_from_file_location(name, path)
++    module = importlib.util.module_from_spec(spec)
++    sys.modules[name] = module
++    spec.loader.exec_module(module)
++    return module
++
++
++def prepare_input(candidate: dict, root: Path) -> Path:
++    """Download once normally; a provider denial stays blocked and retryable."""
++    audit = load_sibling("audit_fireplace_media")
++    acquisition = root / "acquisition"
++    work = acquisition / "work" / candidate["id"]
++    work.mkdir(parents=True)
++    for folder in ("logs", "review"):
++        (acquisition / folder).mkdir()
++    audit.CONTEXT.log_dir = acquisition / "logs"
++    audit.CONTEXT.deadline = time.monotonic() + 480
++    source, metadata = audit.obtain_source(candidate, work, acquisition)
++    if source.stat().st_size > MAX_SOURCE_BYTES:
++        msg = "Public input exceeds the unchanged 900 MiB budget"
++        raise ValueError(msg)
++    inputs = root / "inputs"
++    inputs.mkdir()
++    target = inputs / ("source" + source.suffix)
++    source.rename(target)
++    binding = {
++        "filename": target.name,
++        "bytes": target.stat().st_size,
++        "sha256": digest(target),
++    }
++    # One unchanged audiovisual container supplies its own video and audio tracks.
++    # The existing private-input seam accepts two bindings and maps 0:v + 1:a.
++    candidate["input_files"] = [dict(binding), dict(binding)]
++    candidate["input_metadata"] = {
++        k: metadata.get(k)
++        for k in ("title", "uploader", "channel_id", "upload_date", "format_id")
++    }
++    manifest = root / "input-manifest.json"
++    save(manifest, {"schema_version": 1, "candidates": [candidate]})
++    return manifest
++
++
++def run_stage(args: list[str], log: Path, deadline: float) -> None:
++    """Retain subprocess diagnostics privately, without replaying failed downloads."""
++    remaining = int(deadline - time.monotonic())
++    if remaining <= 0:
++        msg = "The bounded hosted job deadline has elapsed"
++        raise TimeoutError(msg)
++    with log.open("wb") as stream:
++        code = subprocess.run(  # noqa: S603 - fixed sibling Python scripts; no shell
++            args,
++            stdout=stream,
++            stderr=subprocess.STDOUT,
++            timeout=remaining,
++            check=False,
++        ).returncode
++    log.chmod(0o600)
++    if code:
++        msg = "Analysis stage failed; inspect the retained private log"
++        raise RuntimeError(msg)
++
++
++def audit_pages(root: Path, manifest: Path, deadline: float) -> dict:
++    """Do not mistake page zero or coarse hits for a complete native audit."""
++    scripts = Path(__file__).parent
++    audits, natives = [], []
++    required = 1
++    for page in range(MAX_PAGES):
++        if page >= required:
++            break
++        folder = root / ("page-" + str(page))
++        folder.mkdir()
++        coarse, native = folder / "audit", folder / "native"
++        common = [
++            "--manifest",
++            str(manifest),
++            "--input-directory",
++            str(root / "inputs"),
++        ]
++        run_stage(
++            [
++                sys.executable,
++                str(scripts / "audit_fireplace_media.py"),
++                *common,
++                "--lag-page",
++                str(page),
++                "--output",
++                str(coarse),
++            ],
++            folder / "coarse-stage.log",
++            deadline,
++        )
++        receipt = json.loads((coarse / "receipt.json").read_text())
++        required = max(
++            source[track]["lag_page_count"]
++            for source in receipt["results"]
++            for track in ("video_analysis", "audio_analysis")
++        )
++        if required > MAX_PAGES:
++            msg = "More bounded pages are needed; admission remains blocked"
++            raise ValueError(msg)
++        # Delete only this run's owned decoding scratch, never evidence or inputs.
++        shutil.rmtree(coarse / "work")
++        run_stage(
++            [
++                sys.executable,
++                str(scripts / "confirm_fireplace_pairs.py"),
++                *common,
++                "--prior-receipt",
++                str(coarse / "receipt.json"),
++                "--output",
++                str(native),
++            ],
++            folder / "native-stage.log",
++            deadline,
++        )
++        shutil.rmtree(native / "work")
++        audits.append(coarse / "receipt.json")
++        natives.append(native / "confirmation-receipt.json")
++    union = load_sibling("merge_fireplace_pages").merge_receipts(audits, natives)
++    save(root / "complete-coverage.json", union)
++    return union
++
++
++def blocked_reason(root: Path) -> str:
++    """Classify public access failures without publishing signed stream URLs."""
++    for path in sorted((root / "acquisition/logs").glob("*.log"))[:8]:
++        with path.open("rb") as stream:
++            text = stream.read(65536).decode("utf-8", errors="replace").lower()
++        if "sign in to confirm" in text or "not a bot" in text:
++            return "provider_sign_in_required"
++        if "http error 403" in text:
++            return "provider_http_403"
++        if "http error 429" in text:
++            return "provider_rate_limited"
++    return "source_or_analysis_stage_failed"
++
++
++def prepare_output(output: Path) -> None:
++    """Refuse local execution and an existing output before acquiring any media."""
++    if (
++        os.environ.get("GITHUB_ACTIONS") != "true"
++        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
++    ):
++        msg = "Full media work requires genuine GitHub-hosted CI"
++        raise ValueError(msg)
++    if output.exists():
++        msg = "Output must be new owned scratch"
++        raise ValueError(msg)
++    output.mkdir(parents=True)
++
++
++def main() -> int:
++    """Require an actual GitHub-hosted context and preserve failures as failures."""
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--manifest", type=Path, required=True)
++    parser.add_argument("--candidate", required=True)
++    parser.add_argument("--output", type=Path, required=True)
++    args = parser.parse_args()
++    descriptor, log_path = tempfile.mkstemp(
++        prefix="fireplace-catalog-audit-", suffix=".log"
++    )
++    started = time.monotonic()
++    with os.fdopen(descriptor, "w") as stream:
++
++        def emit(value: dict) -> None:
++            value["autolog"] = log_path
++            line = json.dumps(value, ensure_ascii=False)
++            sys.stdout.write(line + "\n")
++            sys.stdout.flush()
++            stream.write(line + "\n")
++            stream.flush()
++
++        emit({"stage": "start", "candidate": args.candidate})
++        result = {
++            "schema": "fireplace-catalog-audit/v1",
++            "candidate_id": args.candidate,
++            "source_sha": os.environ.get("GITHUB_SHA"),
++            "run_id": os.environ.get("GITHUB_RUN_ID"),
++            "workflow": ".github/workflows/fireplace-catalog-audit.yml",
++            "approved_for_catalog": False,
++        }
++        code = 1
++        try:
++            prepare_output(args.output)
++            candidate = selected_candidate(
++                json.loads(args.manifest.read_text()), args.candidate
++            )
++            manifest = prepare_input(candidate, args.output)
++            union = audit_pages(args.output, manifest, started + 1650)
++            result.update(
++                {
++                    "status": "rejected_short_repeat"
++                    if any(
++                        x["status"] == "confirmed_short_repeat"
++                        for x in union["results"]
++                    )
++                    else "requires_visual_admission",
++                    "coverage_complete": union["coverage_complete"],
++                    "union_sha256": digest(args.output / "complete-coverage.json"),
++                    "input_manifest_sha256": digest(manifest),
++                    "retryable": False,
++                }
++            )
++            code = 0
++        except (
++            OSError,
++            ValueError,
++            RuntimeError,
++            KeyError,
++            TypeError,
++            TimeoutError,
++            subprocess.TimeoutExpired,
++        ) as error:
++            # The original hosted stage logs contain the exact provider failure.
++            # Neither a bot/sign-in wall nor a temporary request failure rejects
++            # the recording's quality or grants it approval.
++            result.update(
++                {
++                    "status": "blocked",
++                    "retryable": True,
++                    "error_class": type(error).__name__,
++                    "blocked_reason": blocked_reason(args.output),
++                }
++            )
++        finally:
++            result.update(
++                {
++                    "at": datetime.now(UTC).isoformat(),
++                    "returncode": code,
++                    "elapsed_seconds": round(time.monotonic() - started, 3),
++                }
++            )
++            if args.output.is_dir():
++                save(args.output / "pipeline-receipt.json", result)
++            emit({"stage": "complete" if code == 0 else "failed", **result})
++    return code
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/host/ha_host_ambient_media.py b/scripts/host/ha_host_ambient_media.py
+index d588e86..d1c2fcf 100644
+--- a/scripts/host/ha_host_ambient_media.py
++++ b/scripts/host/ha_host_ambient_media.py
+@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Callable, Iterable, Iterator, Mapping
++    from datetime import date
+ 
+ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+ CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
+@@ -89,6 +90,46 @@ FIREPLACES = DiscoveryProfile(
+ )
+ 
+ 
++FIREPLACE_OFFTOPIC = re.compile(
++    r"\bwalk(?:ing)?(?: tour)?\b|\bdriving\b|\broad trip\b|"
++    r"\bocean waves\b|\bwaterfall\b|\bnature documentary\b",
++    re.IGNORECASE,
++)
++FIREPLACE_TOPIC = re.compile(
++    r"fireplace|hearth|wood.?stove|campfire|камин|chemin[ée]|kamin", re.IGNORECASE
++)
++FIREPLACE_ROOM_QUERIES = (
++    "real fireplace English pub room camera no music",
++    "real fireplace modern living room filmed no loop",
++    "real wood stove Scandinavian cabin room no loop",
++    "real fireplace seaside room filmed no loop",
++    "real fireplace stone cottage room camera no loop",
++    "real fireplace library room rain filmed no loop",
++)
++
++
++def fireplace_profile(day: date) -> DiscoveryProfile:
++    """Rotate room types and prepare seasonal sources without increasing requests."""
++    week = day.toordinal() // 7
++    evergreen = FIREPLACE_ROOM_QUERIES[week % len(FIREPLACE_ROOM_QUERIES)]
++    seasonal = FIREPLACE_ROOM_QUERIES[(week + 2) % len(FIREPLACE_ROOM_QUERIES)]
++    if day.month in (9, 10):
++        seasonal = "real filmed Halloween pumpkins fireplace living room no loop"
++    elif day.month in (11, 12, 1):
++        seasonal = "real filmed Christmas New Year fireplace living room no loop"
++    return FIREPLACES._replace(queries=(FIREPLACES.queries[0], evergreen, seasonal))
++
++
++def fireplace_index_items(items: list[dict[str, str]]) -> list[dict[str, str]]:
++    """Skip obvious unrelated feed items without inferring quality from a title."""
++    return [
++        item
++        for item in items
++        if not FIREPLACE_OFFTOPIC.search(item.get("title", ""))
++        or FIREPLACE_TOPIC.search(item.get("title", ""))
++    ]
++
++
+ def mapping(value: Any) -> dict[str, Any]:
+     """Treat unrecognized public-page containers as missing metadata."""
+     return value if isinstance(value, dict) else {}
+diff --git a/scripts/host/ha_kodi_fireplace_catalog_sync.py b/scripts/host/ha_kodi_fireplace_catalog_sync.py
+new file mode 100755
+index 0000000..66e333a
+--- /dev/null
++++ b/scripts/host/ha_kodi_fireplace_catalog_sync.py
+@@ -0,0 +1,650 @@
++#!/usr/bin/env python3
++# Copyright (c) 2026 alex-mextner
++"""Install reviewed, monotonic fireplace catalog data without controlling playback."""
++
++from __future__ import annotations
++
++import argparse
++import contextlib
++import fcntl
++import hashlib
++import json
++import math
++import os
++import re
++import stat
++import sys
++import tempfile
++import urllib.request
++from datetime import UTC, datetime
++from pathlib import Path
++from typing import TYPE_CHECKING, NamedTuple
++
++if TYPE_CHECKING:
++    from collections.abc import Iterator
++
++REPOSITORY = "alex-mextner/ha-configs-rs-bg-spomenik"
++WORKFLOW = ".github/workflows/fireplace-catalog.yml"
++CATALOG_PATH = "scripts/host/kodi_fireplaces.json"
++API_ROOT = "https://api.github.com/repos/" + REPOSITORY
++RAW_ROOT = "https://raw.githubusercontent.com/" + REPOSITORY
++MAX_BYTES = 2 * 1024**2
++MAX_SOURCES = 512
++MAX_REFERENCES = 16
++MAX_REFERENCE_LENGTH = 1024
++CONTRACT = 2
++MIN_REPEAT_SECONDS = 3600
++MAX_GENERATION = 1_000_000_000
++SHA = re.compile(r"[a-f0-9]{40}")
++DIGEST = re.compile(r"[a-f0-9]{64}")
++IDENTITY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
++THEMES = frozenset({"halloween", "christmas", "new_year"})
++IMMUTABLE_FIELDS = (
++    "id",
++    "kind",
++    "content_id",
++    "youtube_id",
++    "filename",
++    "sha256",
++    "source_range_seconds",
++    "video_provenance",
++    "audio_provenance",
++)
++
++
++class ReviewedCatalog(NamedTuple):
++    """Bind an immutable catalog to the exact successful CI run."""
++
++    source_sha: str
++    run_id: int
++    catalog_sha256: str
++
++
++class CatalogError(ValueError):
++    """A data or preimage mismatch that must preserve the installed catalog."""
++
++
++def require(condition: object, reason: str) -> None:
++    """Keep boundary failures explicit and free of remote content."""
++    if not condition:
++        raise CatalogError(reason)
++
++
++def checksum(raw: bytes) -> str:
++    """Hash exact installed or fetched bytes."""
++    return hashlib.sha256(raw).hexdigest()
++
++
++def parse(raw: bytes) -> dict:
++    """Read bounded finite JSON data, never executable artifact code."""
++    require(len(raw) <= MAX_BYTES, "catalog_over_budget")
++    result = json.loads(raw)
++    require(isinstance(result, dict), "catalog_not_object")
++    json.dumps(result, allow_nan=False)
++    return result
++
++
++def read(path: Path) -> bytes:
++    """Refuse symlinks and nonregular or oversized local catalog data."""
++    info = path.lstat()
++    require(stat.S_ISREG(info.st_mode), "catalog_not_regular")
++    require(info.st_size <= MAX_BYTES, "catalog_over_budget")
++    return path.read_bytes()
++
++
++def references(value: object) -> bool:
++    """Require evidence references rather than an empty approval label."""
++    return (
++        isinstance(value, list)
++        and 0 < len(value) <= MAX_REFERENCES
++        and all(
++            isinstance(x, str) and 0 < len(x) <= MAX_REFERENCE_LENGTH for x in value
++        )
++    )
++
++
++def allowed_loop(value: object) -> bool:
++    """Keep unknown recurrence distinct from a verified allowed interval."""
++    return value == "none" or (
++        type(value) in (int, float)
++        and math.isfinite(value)
++        and value >= MIN_REPEAT_SECONDS
++    )
++
++
++def validate_selected(source: dict) -> None:
++    """Check production metadata without inventing authenticity from a title."""
++    themes = source.get("themes")
++    require(
++        isinstance(themes, list)
++        and all(isinstance(x, str) and x in THEMES for x in themes)
++        and len(set(themes)) == len(themes),
++        "unsupported_or_duplicate_themes",
++    )
++    require(references(source.get("theme_evidence")), "theme_evidence_missing")
++    family = source.get("scene_family")
++    require(
++        isinstance(family, str) and IDENTITY.fullmatch(family), "scene_family_missing"
++    )
++    require(references(source.get("scene_family_evidence")), "scene_evidence_missing")
++    content = source.get("content_id")
++    require(
++        isinstance(content, str) and IDENTITY.fullmatch(content),
++        "content_identity_missing",
++    )
++    verification = source.get("verification")
++    require(isinstance(verification, dict), "verification_missing")
++    selection = source.get("selection", {})
++    require(isinstance(selection, dict), "selection_invalid")
++    if selection.get("basis") == "user_selected":
++        require(
++            references(selection.get("evidence")), "owner_selection_evidence_missing"
++        )
++        return
++    require(
++        verification.get("status") == "approved"
++        and verification.get("real_recording") is True
++        and verification.get("room_visible") is True,
++        "source_not_verified",
++    )
++    require(
++        allowed_loop(verification.get("video_loop_seconds"))
++        and allowed_loop(verification.get("audio_loop_seconds")),
++        "recurrence_not_verified",
++    )
++    require(references(verification.get("evidence")), "verification_evidence_missing")
++
++
++def validate_catalog(data: dict) -> None:
++    """Require the compatible generation and explicit scene metadata."""
++    require(
++        type(data.get("version")) is int and data["version"] == 1,
++        "catalog_schema_invalid",
++    )
++    require(
++        data.get("catalog_contract_version") == CONTRACT,
++        "incompatible_catalog_contract",
++    )
++    generation = data.get("catalog_generation")
++    require(
++        type(generation) is int and 0 < generation < MAX_GENERATION,
++        "catalog_generation_missing",
++    )
++    sources = data.get("sources")
++    require(
++        isinstance(sources, list) and 0 < len(sources) <= MAX_SOURCES,
++        "source_count_invalid",
++    )
++    seen = set()
++    for source in sources:
++        require(isinstance(source, dict), "source_not_object")
++        ident = source.get("id")
++        require(
++            isinstance(ident, str) and IDENTITY.fullmatch(ident),
++            "source_identity_invalid",
++        )
++        require(ident not in seen, "duplicate_source_identity")
++        seen.add(ident)
++        require(type(source.get("selectable", False)) is bool, "selectable_not_boolean")
++        if source.get("selectable"):
++            validate_selected(source)
++
++
++def validate_addition(source: dict) -> None:
++    """Require a reviewed audit admission for each new automatically playable source."""
++    if not source.get("selectable"):
++        return
++    require(
++        source.get("kind") == "youtube", "new_local_media_requires_regular_installer"
++    )
++    require(
++        source.get("selection", {}).get("basis") != "user_selected",
++        "new_owner_exception_requires_regular_installer",
++    )
++    admission = source.get("admission")
++    require(isinstance(admission, dict), "new_source_admission_missing")
++    require(
++        references(admission.get("evidence"))
++        and isinstance(admission.get("review_sha256"), str)
++        and DIGEST.fullmatch(admission["review_sha256"]),
++        "new_source_admission_unbound",
++    )
++
++
++def preserve_installed(previous: dict, candidate: dict) -> None:
++    """Keep existing Lena references, identities, cache bytes and ownership."""
++    old = {s["id"]: s for s in previous["sources"]}
++    new = {s["id"]: s for s in candidate["sources"]}
++    require(old.keys() <= new.keys(), "catalog_would_remove_existing_sources")
++    for ident, source in old.items():
++        require(
++            all(source.get(k) == new[ident].get(k) for k in IMMUTABLE_FIELDS),
++            "catalog_would_change_existing_media_identity",
++        )
++        if not source.get("selectable") and new[ident].get("selectable"):
++            validate_addition(new[ident])
++        if source.get("selectable"):
++            require(
++                new[ident].get("selectable") is True,
++                "catalog_would_disable_existing_source",
++            )
++        if source.get("selection", {}).get("basis") == "user_selected":
++            require(
++                new[ident].get("selection", {}).get("basis") == "user_selected",
++                "catalog_would_remove_owner_choice",
++            )
++    for ident in new.keys() - old.keys():
++        validate_addition(new[ident])
++
++
++class NoRedirect(urllib.request.HTTPRedirectHandler):
++    """Never forward a data request to another origin."""
++
++    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
++        """Reject every redirect callback without issuing another request."""
++        message = "unexpected_data_redirect"
++        raise CatalogError(message)
++
++
++def fetch(url: str) -> bytes:
++    """Read fixed-repository public JSON with bounded bytes and no credentials."""
++    require(
++        url.startswith((API_ROOT + "/", RAW_ROOT + "/")),
++        "untrusted_data_origin",
++    )
++    request = urllib.request.Request(  # noqa: S310 - fixed HTTPS origins checked above
++        url,
++        headers={
++            "User-Agent": "ha-fireplace-catalog-sync/1",
++            "Accept": "application/vnd.github+json",
++        },
++    )
++    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
++    with opener.open(request, timeout=20) as response:
++        raw = response.read(MAX_BYTES + 1)
++    require(len(raw) <= MAX_BYTES, "catalog_over_budget")
++    return raw
++
++
++def api(endpoint: str) -> dict:
++    """Read only a fixed repository endpoint."""
++    return parse(fetch(API_ROOT + "/" + endpoint))
++
++
++def check_run(run: dict, source_sha: str, workflow_id: int, *, main_only: bool) -> None:
++    """Bind successful CI to the exact workflow, repository and immutable source."""
++    require(
++        isinstance(run.get("repository"), dict)
++        and isinstance(run.get("head_repository"), dict),
++        "catalog_ci_repository_missing",
++    )
++    require(
++        run.get("workflow_id") == workflow_id
++        and run.get("path") == WORKFLOW
++        and run.get("head_sha") == source_sha
++        and run.get("event") == "push"
++        and run.get("status") == "completed"
++        and run.get("conclusion") == "success"
++        and run["repository"].get("full_name") == REPOSITORY
++        and run["head_repository"].get("full_name") == REPOSITORY,
++        "catalog_ci_identity_mismatch",
++    )
++    require(not main_only or run.get("head_branch") == "main", "catalog_ci_not_main")
++
++
++def trusted_workflow_id() -> int:
++    """Resolve the fixed workflow path, not a supplied human-readable run name."""
++    workflow = api("actions/workflows/fireplace-catalog.yml")
++    require(workflow.get("path") == WORKFLOW, "catalog_workflow_identity_mismatch")
++    require(
++        type(workflow.get("id")) is int and workflow["id"] > 0,
++        "catalog_workflow_id_invalid",
++    )
++    return workflow["id"]
++
++
++def released_candidate() -> tuple[bytes, str, int]:
++    """Require successful catalog CI for current main before fetching immutable data."""
++    source_sha = api("git/ref/heads/main").get("object", {}).get("sha")
++    require(
++        isinstance(source_sha, str) and SHA.fullmatch(source_sha), "main_sha_invalid"
++    )
++    workflow_id = trusted_workflow_id()
++    runs = api(
++        "actions/workflows/" + str(workflow_id) + "/runs?branch=main&event=push"
++        "&status=success&per_page=10&head_sha=" + source_sha
++    ).get("workflow_runs", [])
++    for run in runs:
++        try:
++            check_run(run, source_sha, workflow_id, main_only=True)
++        except CatalogError:
++            continue
++        return (
++            fetch(RAW_ROOT + "/" + source_sha + "/" + CATALOG_PATH),
++            source_sha,
++            run["id"],
++        )
++    msg = "current_main_catalog_ci_not_ready"
++    raise CatalogError(msg)
++
++
++def validate_baseline(baseline: dict) -> None:
++    """Reject damaged state before using it in a lineage query."""
++    require(
++        isinstance(baseline.get("source_sha"), str)
++        and SHA.fullmatch(baseline["source_sha"])
++        and isinstance(baseline.get("catalog_sha256"), str)
++        and DIGEST.fullmatch(baseline["catalog_sha256"]),
++        "catalog_baseline_identity_invalid",
++    )
++    require(
++        baseline.get("catalog_contract_version") == CONTRACT
++        and type(baseline.get("catalog_generation")) is int
++        and baseline["catalog_generation"] > 0,
++        "catalog_baseline_contract_invalid",
++    )
++
++
++def lineage(baseline: dict, candidate: dict, source_sha: str, digest: str) -> None:
++    """Allow exact bytes or a monotonic successor, never an older main catalog."""
++    validate_baseline(baseline)
++    if digest == baseline["catalog_sha256"]:
++        require(
++            candidate["catalog_generation"] == baseline["catalog_generation"],
++            "same_bytes_generation_mismatch",
++        )
++        return
++    require(
++        candidate["catalog_generation"] > baseline["catalog_generation"],
++        "catalog_would_downgrade_generation",
++    )
++    if candidate.get("previous_catalog_sha256") == baseline["catalog_sha256"]:
++        return
++    relation = api(
++        "compare/" + baseline["source_sha"] + "..." + source_sha + "?per_page=1"
++    )
++    require(
++        relation.get("status") == "ahead"
++        and relation.get("merge_base_commit", {}).get("sha") == baseline["source_sha"],
++        "catalog_not_descendant_or_reviewed_successor",
++    )
++
++
++def write_atomic(
++    path: Path, raw: bytes, *, mode: int = 0o600, owner: tuple[int, int] | None = None
++) -> None:
++    """Fsync a same-directory temporary file before replacing its destination."""
++    descriptor, name = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
++    temporary = Path(name)
++    try:
++        with os.fdopen(descriptor, "wb") as stream:
++            os.fchmod(stream.fileno(), mode)
++            if owner is not None:
++                os.fchown(stream.fileno(), *owner)
++            stream.write(raw)
++            stream.flush()
++            os.fsync(stream.fileno())
++        temporary.replace(path)
++        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
++        try:
++            os.fsync(directory)
++        finally:
++            os.close(directory)
++    finally:
++        temporary.unlink(missing_ok=True)
++
++
++def write_json(path: Path, data: dict) -> None:
++    """Persist small private transaction or baseline state."""
++    write_atomic(path, (json.dumps(data, sort_keys=True, indent=2) + "\n").encode())
++
++
++class HeldCatalogLock:
++    """An active writer context bound to its descriptor and exact state path."""
++
++    def __init__(self, descriptor: int, state: Path) -> None:
++        """Bind this context to one live writer descriptor."""
++        self.descriptor = descriptor
++        self.state = state.resolve()
++        self.active = True
++
++    def validate(self, state: Path) -> None:
++        """Refuse expired contexts or replacement lock inodes before an apply."""
++        require(self.active and self.state == state.resolve(), "catalog_lock_not_held")
++        current = os.fstat(self.descriptor)
++        expected = (state.parent / "fireplace-catalog.lock").lstat()
++        require(
++            stat.S_ISREG(expected.st_mode)
++            and (current.st_dev, current.st_ino) == (expected.st_dev, expected.st_ino),
++            "catalog_lock_identity_changed",
++        )
++        fcntl.flock(self.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
++
++
++@contextlib.contextmanager
++def catalog_lock(state: Path) -> Iterator[HeldCatalogLock]:
++    """Hold one writer lock across the normal operator's entire apply/readback."""
++    state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
++    path = state.parent / "fireplace-catalog.lock"
++    descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
++    held = HeldCatalogLock(descriptor, state)
++    try:
++        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        yield held
++    finally:
++        held.active = False
++        os.close(descriptor)
++
++
++def recover(catalog: Path, state: Path) -> None:
++    """Finish our exact interrupted transaction without overwriting a third version."""
++    pending = state.with_suffix(".pending.json")
++    if not pending.exists():
++        return
++    transaction = parse(read(pending))
++    validate_baseline(transaction["baseline"])
++    current = checksum(read(catalog))
++    baseline = parse(read(state)) if state.exists() else None
++    require(
++        baseline is None
++        or baseline["catalog_sha256"]
++        in {
++            transaction["previous_sha256"],
++            transaction["baseline"]["catalog_sha256"],
++        },
++        "catalog_transaction_baseline_changed",
++    )
++    if current == transaction["baseline"]["catalog_sha256"]:
++        write_json(state, transaction["baseline"])
++    else:
++        require(
++            current == transaction["previous_sha256"],
++            "catalog_transaction_preimage_changed",
++        )
++    pending.unlink()
++
++
++def apply_catalog(
++    catalog: Path, state: Path, raw: bytes, release: ReviewedCatalog, expected: str
++) -> dict:
++    """Replace only catalog data, preserving ownership, playback and history."""
++    require(checksum(raw) == release.catalog_sha256, "release_catalog_digest_differs")
++    current_raw = read(catalog)
++    require(checksum(current_raw) == expected, "catalog_preimage_changed")
++    previous, candidate = parse(current_raw), parse(raw)
++    validate_catalog(candidate)
++    preserve_installed(previous, candidate)
++    info = catalog.stat()
++    require(info.st_uid == os.geteuid(), "catalog_owner_differs")
++    baseline = {
++        "schema": "fireplace-catalog-baseline/v1",
++        "source_sha": release.source_sha,
++        "catalog_sha256": checksum(raw),
++        "catalog_generation": candidate["catalog_generation"],
++        "catalog_contract_version": CONTRACT,
++        "run_id": release.run_id,
++        "at": datetime.now(UTC).isoformat(),
++    }
++    backups = state.parent / "catalog-backups"
++    backups.mkdir(mode=0o700, exist_ok=True)
++    backup = backups / (expected + ".json")
++    if backup.exists():
++        require(checksum(read(backup)) == expected, "catalog_backup_differs")
++    else:
++        write_atomic(backup, current_raw)
++    write_json(
++        state.with_suffix(".pending.json"),
++        {"previous_sha256": expected, "baseline": baseline},
++    )
++    require(checksum(read(catalog)) == expected, "catalog_preimage_changed")
++    write_atomic(
++        catalog, raw, mode=stat.S_IMODE(info.st_mode), owner=(info.st_uid, info.st_gid)
++    )
++    write_json(state, baseline)
++    state.with_suffix(".pending.json").unlink()
++    return baseline
++
++
++def sync(catalog: Path, state: Path) -> dict:
++    """Refresh reviewed data without a host API, restart, power or playback command."""
++    with catalog_lock(state):
++        recover(catalog, state)
++        require(state.exists(), "installed_catalog_baseline_required")
++        baseline = parse(read(state))
++        current = read(catalog)
++        require(
++            checksum(current) == baseline["catalog_sha256"],
++            "installed_catalog_changed_outside_lock",
++        )
++        raw, source_sha, run_id = released_candidate()
++        candidate = parse(raw)
++        validate_catalog(candidate)
++        lineage(baseline, candidate, source_sha, checksum(raw))
++        if (
++            checksum(raw) == baseline["catalog_sha256"]
++            and source_sha == baseline["source_sha"]
++        ):
++            return {"status": "unchanged", "source_sha": source_sha}
++        updated = apply_catalog(
++            catalog,
++            state,
++            raw,
++            ReviewedCatalog(source_sha, run_id, checksum(raw)),
++            baseline["catalog_sha256"],
++        )
++        return {"status": "updated", **updated}
++
++
++def install_under_lock(
++    held: HeldCatalogLock,
++    catalog: Path,
++    source: Path,
++    release: ReviewedCatalog,
++    previous: str,
++) -> dict:
++    """Validate and install inside the same operator-owned writer context."""
++    require(isinstance(held, HeldCatalogLock), "catalog_lock_context_required")
++    state = held.state
++    held.validate(state)
++    source_sha, run_id, expected = release
++    require(
++        SHA.fullmatch(source_sha)
++        and DIGEST.fullmatch(expected)
++        and DIGEST.fullmatch(previous),
++        "invalid_installer_pin",
++    )
++    raw = read(source)
++    require(checksum(raw) == expected, "artifact_catalog_digest_differs")
++    run = api("actions/runs/" + str(run_id))
++    workflow_id = run.get("workflow_id")
++    require(type(workflow_id) is int and workflow_id > 0, "catalog_workflow_id_invalid")
++    workflow = api("actions/workflows/" + str(workflow_id))
++    require(workflow.get("path") == WORKFLOW, "catalog_workflow_identity_mismatch")
++    check_run(run, source_sha, workflow_id, main_only=False)
++    held.validate(state)
++    recover(catalog, state)
++    if state.exists():
++        lineage(parse(read(state)), parse(raw), source_sha, checksum(raw))
++    return apply_catalog(catalog, state, raw, release, previous)
++
++
++def install(
++    catalog: Path,
++    state: Path,
++    source: Path,
++    release: ReviewedCatalog,
++    previous: str,
++) -> dict:
++    """Give the ordinary CLI the same validated context as the release operator."""
++    with catalog_lock(state) as held:
++        return install_under_lock(held, catalog, source, release, previous)
++
++
++def main() -> int:
++    """Emit a private autolog at start and end, including bounded deferral reasons."""
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("action", choices=("sync", "install"))
++    parser.add_argument(
++        "--catalog", type=Path, default=Path.home() / ".local/bin/kodi_fireplaces.json"
++    )
++    parser.add_argument(
++        "--state",
++        type=Path,
++        default=Path.home() / ".config/ha-host-actions/fireplace-catalog-baseline.json",
++    )
++    parser.add_argument("--from-file", type=Path)
++    parser.add_argument("--source-sha")
++    parser.add_argument("--run-id", type=int)
++    parser.add_argument("--expected-sha256")
++    parser.add_argument("--expected-previous-sha256")
++    args = parser.parse_args()
++    descriptor, log_path = tempfile.mkstemp(
++        prefix="fireplace-catalog-sync-", suffix=".log"
++    )
++    with os.fdopen(descriptor, "w") as stream:
++        start = {"stage": "start", "action": args.action, "autolog": log_path}
++        sys.stdout.write(json.dumps(start) + "\n")
++        sys.stdout.flush()
++        stream.write(json.dumps(start) + "\n")
++        stream.flush()
++        code = 0
++        try:
++            if args.action == "sync":
++                outcome = sync(args.catalog, args.state)
++            else:
++                require(
++                    all(
++                        (
++                            args.from_file,
++                            args.source_sha,
++                            args.run_id,
++                            args.expected_sha256,
++                            args.expected_previous_sha256,
++                        )
++                    ),
++                    "installer_pins_required",
++                )
++                outcome = install(
++                    args.catalog,
++                    args.state,
++                    args.from_file,
++                    ReviewedCatalog(args.source_sha, args.run_id, args.expected_sha256),
++                    args.expected_previous_sha256,
++                )
++        except (OSError, ValueError, KeyError, TypeError) as error:
++            outcome = {
++                "status": "deferred",
++                "reason": str(error)
++                if isinstance(error, CatalogError)
++                else type(error).__name__,
++            }
++            code = 1
++        result = {"stage": "end", "autolog": log_path, "returncode": code, **outcome}
++        sys.stdout.write(json.dumps(result) + "\n")
++        sys.stdout.flush()
++        stream.write(json.dumps(result) + "\n")
++    return code
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/host/kodi_fireplaces.json b/scripts/host/kodi_fireplaces.json
+index ed43120..5d86111 100644
+--- a/scripts/host/kodi_fireplaces.json
++++ b/scripts/host/kodi_fireplaces.json
+@@ -301,7 +301,22 @@
+           "docs/fireplace-media/2026-11-29/fogforest.json"
+         ]
+       },
+-      "rejection_reason": "Sustained recorded crackle repeats in uploaded soundtrack; original audiovisual URL excluded. Only separately verified local derivative is admitted."
++      "rejection_reason": "Sustained recorded crackle repeats in uploaded soundtrack; original audiovisual URL excluded. Only separately verified local derivative is admitted.",
++      "themes": [
++        "christmas"
++      ],
++      "tags": [
++        "winter",
++        "living_room",
++        "tree"
++      ],
++      "theme_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#t6HTrdGZFlk"
++      ],
++      "scene_family": "fogforest-christmas-room",
++      "scene_family_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#t6HTrdGZFlk"
++      ]
+     },
+     {
+       "id": "youtube-UyVYTVktY90",
+@@ -322,7 +337,22 @@
+           "docs/fireplace-media/2026-11-29/aframe.json"
+         ]
+       },
+-      "rejection_reason": "Sustained recorded crackle repeats in uploaded soundtrack; original audiovisual URL excluded. Only separately verified local derivative is admitted."
++      "rejection_reason": "Sustained recorded crackle repeats in uploaded soundtrack; original audiovisual URL excluded. Only separately verified local derivative is admitted.",
++      "themes": [
++        "christmas"
++      ],
++      "tags": [
++        "winter",
++        "cabin",
++        "panoramic_windows"
++      ],
++      "theme_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#UyVYTVktY90"
++      ],
++      "scene_family": "aframe-winter-house",
++      "scene_family_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#UyVYTVktY90"
++      ]
+     },
+     {
+       "id": "local-fogforest-christmas-room-30m",
+@@ -384,7 +414,22 @@
+           "https://freesound.org/people/Hear_it_use_it/sounds/873471/",
+           "docs/fireplace-media/2026-11-29/current-validation.json"
+         ]
+-      }
++      },
++      "themes": [
++        "christmas"
++      ],
++      "tags": [
++        "winter",
++        "living_room",
++        "tree"
++      ],
++      "theme_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#t6HTrdGZFlk"
++      ],
++      "scene_family": "fogforest-christmas-room",
++      "scene_family_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#t6HTrdGZFlk"
++      ]
+     },
+     {
+       "id": "local-aframe-winter-house-90m",
+@@ -450,13 +495,28 @@
+           "https://freesound.org/people/hansendex/sounds/263994/",
+           "docs/fireplace-media/2026-11-29/current-validation.json"
+         ]
+-      }
++      },
++      "themes": [
++        "christmas"
++      ],
++      "tags": [
++        "winter",
++        "cabin",
++        "panoramic_windows"
++      ],
++      "theme_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#UyVYTVktY90"
++      ],
++      "scene_family": "aframe-winter-house",
++      "scene_family_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#UyVYTVktY90"
++      ]
+     },
+     {
+       "id": "youtube-WEwmnDa2s9k",
+       "kind": "youtube",
+       "youtube_id": "WEwmnDa2s9k",
+-      "title": "Камин Лены — длинная запись",
++      "title": "Лена · Осенний каменный камин с тыквами",
+       "source": "https://www.youtube.com/watch?v=WEwmnDa2s9k",
+       "content_id": "recording-WEwmnDa2s9k",
+       "duration_seconds": 42897,
+@@ -480,13 +540,29 @@
+         ],
+         "historical_review_date": "2026-11-29"
+       },
+-      "selection_note": "Selected again by the owner on 2026-12-06. The existing sample proves an 82.15-second video repeat; this remains a user choice, not a verified continuous recording."
++      "selection_note": "Selected again by the owner on 2026-12-06. The existing sample proves an 82.15-second video repeat; this remains a user choice, not a verified continuous recording.",
++      "themes": [
++        "halloween"
++      ],
++      "tags": [
++        "autumn",
++        "stone",
++        "pumpkins",
++        "jazz"
++      ],
++      "theme_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#WEwmnDa2s9k"
++      ],
++      "scene_family": "autumn-stone-hearth-pumpkins",
++      "scene_family_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#WEwmnDa2s9k"
++      ]
+     },
+     {
+       "id": "youtube-q87NJ-696WM",
+       "kind": "youtube",
+       "youtube_id": "q87NJ-696WM",
+-      "title": "Камин Лены — два часа",
++      "title": "Лена · Осенняя гостиная с камином и тыквами",
+       "source": "https://www.youtube.com/watch?v=q87NJ-696WM",
+       "content_id": "recording-q87NJ-696WM",
+       "duration_seconds": 7776,
+@@ -511,13 +587,30 @@
+         "disclosure": "altered_or_generated_sound_or_visuals",
+         "historical_review_date": "2026-11-29"
+       },
+-      "selection_note": "Selected again by the owner on 2026-12-06. The creator disclosure covers altered/generated sound OR visuals; it does not specifically prove an AI-generated picture. This remains a user choice, not verified real footage."
++      "selection_note": "Selected again by the owner on 2026-12-06. The creator disclosure covers altered/generated sound OR visuals; it does not specifically prove an AI-generated picture. This remains a user choice, not verified real footage.",
++      "themes": [
++        "halloween"
++      ],
++      "tags": [
++        "autumn",
++        "stone",
++        "pumpkins",
++        "jazz",
++        "living_room"
++      ],
++      "theme_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#q87NJ-696WM"
++      ],
++      "scene_family": "autumn-stone-hearth-pumpkins",
++      "scene_family_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#q87NJ-696WM"
++      ]
+     },
+     {
+       "id": "youtube-nHLrPFCkhN4",
+       "kind": "youtube",
+       "youtube_id": "nHLrPFCkhN4",
+-      "title": "Камин Лены — 52 минуты",
++      "title": "Лена · Зимняя гостиная — камин и блюз",
+       "source": "https://www.youtube.com/watch?v=nHLrPFCkhN4",
+       "content_id": "recording-nHLrPFCkhN4",
+       "duration_seconds": 3154,
+@@ -541,7 +634,23 @@
+         ],
+         "historical_review_date": "2026-11-29"
+       },
+-      "selection_note": "Selected again by the owner on 2026-12-06. The previous 228-second sample did not establish whole-recording authenticity or recurrence. No complete verification is asserted."
++      "selection_note": "Selected again by the owner on 2026-12-06. The previous 228-second sample did not establish whole-recording authenticity or recurrence. No complete verification is asserted.",
++      "themes": [],
++      "tags": [
++        "winter",
++        "cabin",
++        "blues",
++        "living_room"
++      ],
++      "theme_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#nHLrPFCkhN4"
++      ],
++      "scene_family": "lena-winter-cabin-blues",
++      "scene_family_evidence": [
++        "docs/fireplace-media/2026-12-06/scene-themes.json#nHLrPFCkhN4"
++      ]
+     }
+-  ]
++  ],
++  "catalog_contract_version": 2,
++  "catalog_generation": 1
+ }
+diff --git a/scripts/host/systemd/ha-fireplace-catalog-sync.service b/scripts/host/systemd/ha-fireplace-catalog-sync.service
+new file mode 100644
+index 0000000..3d0511c
+--- /dev/null
++++ b/scripts/host/systemd/ha-fireplace-catalog-sync.service
+@@ -0,0 +1,10 @@
++[Unit]
++Description=Refresh the reviewed fireplace catalog without affecting playback
++ConditionPathExists=%h/.config/ha-host-actions/fireplace-catalog-baseline.json
++
++[Service]
++Type=oneshot
++ExecStart=%h/.local/bin/ha_kodi_fireplace_catalog_sync.py sync
++TimeoutStartSec=120
++NoNewPrivileges=true
++UMask=0077
+diff --git a/scripts/host/systemd/ha-fireplace-catalog-sync.timer b/scripts/host/systemd/ha-fireplace-catalog-sync.timer
+new file mode 100644
+index 0000000..8ac390a
+--- /dev/null
++++ b/scripts/host/systemd/ha-fireplace-catalog-sync.timer
+@@ -0,0 +1,12 @@
++[Unit]
++Description=Check for a reviewed fireplace catalog every six hours
++
++[Timer]
++OnBootSec=10min
++OnUnitActiveSec=6h
++RandomizedDelaySec=15min
++Persistent=true
++Unit=ha-fireplace-catalog-sync.service
++
++[Install]
++WantedBy=timers.target
+diff --git a/tests/fireplace_media/test_catalog_admission.py b/tests/fireplace_media/test_catalog_admission.py
+new file mode 100644
+index 0000000..216548c
+--- /dev/null
++++ b/tests/fireplace_media/test_catalog_admission.py
+@@ -0,0 +1,254 @@
++# Copyright (c) 2026 alex-mextner
++"""Reject partial or invented admission proof; retain exact historical evidence."""
++
++import copy
++import importlib.util
++import json
++import tempfile
++import unittest
++import zipfile
++from pathlib import Path
++from types import SimpleNamespace
++from unittest.mock import patch
++
++ROOT = Path(__file__).parents[2]
++SPEC = importlib.util.spec_from_file_location(
++    "catalog_admission", ROOT / "scripts/ci/admit_fireplace_catalog.py"
++)
++ADMIT = importlib.util.module_from_spec(SPEC)
++SPEC.loader.exec_module(ADMIT)
++
++
++class CatalogAdmissionTests(unittest.TestCase):
++    """Use explicitly fictional inert bytes, never mislabeled production evidence."""
++
++    def setUp(self) -> None:
++        temporary = tempfile.TemporaryDirectory()
++        self.addCleanup(temporary.cleanup)
++        self.root = Path(temporary.name)
++        self.bundle = self.root / "docs/fireplace-media/fixture/audit"
++        self.bundle.mkdir(parents=True)
++        self.ident = "abcdefghijk"
++        for number in (0, 1):
++            directory = self.bundle / f"page-{number}/audit"
++            (directory / "review").mkdir(parents=True)
++            image = directory / "review/fixture-whole-timeline.jpg"
++            image.write_bytes(b"explicit-inert-unit-fixture-" + str(number).encode())
++            self.write(
++                directory / "receipt.json",
++                {"results": [{"room_review": {"contact_sheet": image.name}}]},
++            )
++        self.sheet = self.bundle / "page-0/audit/review/fixture-whole-timeline.jpg"
++        self.review = {
++            "schema": "fireplace-visual-admission/v1",
++            "youtube_id": self.ident,
++            "real_recording": True,
++            "room_visible": True,
++            "manual_media_review_complete": True,
++            "manual_short_repeat_observed": False,
++            "reviewer": "Unit fixture, not an actual reviewer",
++            "reviewed_at": "2026-12-06T00:00:00+00:00",
++            "reviewed_duration_seconds": 3154,
++            "primary_capture_evidence": ["fixture:camera-evidence"],
++            "review_media": [
++                {
++                    "path": self.sheet.relative_to(self.root).as_posix(),
++                    "sha256": ADMIT.digest(self.sheet),
++                    "kind": "full_source_room_contact_sheet",
++                    "actually_viewed": True,
++                }
++            ],
++            "evidence_bundle": self.bundle.relative_to(self.root).as_posix(),
++        }
++        self.manifest = {
++            "candidates": [
++                {
++                    "id": self.ident,
++                    "url": "https://www.youtube.com/watch?v=" + self.ident,
++                }
++            ]
++        }
++        self.write(self.bundle / "input-manifest.json", self.manifest)
++        self.union = {
++            "coverage_complete": True,
++            "analysis_source_sha": "a" * 40,
++            "audit_script_sha256": "b" * 64,
++            "manifest_sha256": "c" * 64,
++            "confirmation_script_sha256": "d" * 64,
++            "validator_script_sha256": "e" * 64,
++            "pages": [{"run_id": "123"}, {"run_id": "123"}],
++            "results": [
++                {
++                    "status": "awaiting_manual_capture_and_room_review",
++                    "duration_seconds": 3154,
++                }
++            ],
++            "approved_for_catalog": False,
++        }
++        self.write(self.bundle / "complete-coverage.json", self.union)
++        self.pipeline = {
++            "schema": "fireplace-catalog-audit/v1",
++            "status": "requires_visual_admission",
++            "coverage_complete": True,
++            "approved_for_catalog": False,
++            "returncode": 0,
++            "candidate_id": self.ident,
++            "run_id": "123",
++            "source_sha": "a" * 40,
++        }
++        self.refresh_bindings()
++
++    def write(self, path: Path, data: dict) -> None:
++        """Write deterministic fixture receipt bytes."""
++        path.write_text(json.dumps(data, sort_keys=True) + "\n")
++
++    def refresh_bindings(self) -> None:
++        """Bind fixture receipts in the same way as actual pipeline output."""
++        self.pipeline["input_manifest_sha256"] = ADMIT.digest(
++            self.bundle / "input-manifest.json"
++        )
++        self.pipeline["union_sha256"] = ADMIT.digest(
++            self.bundle / "complete-coverage.json"
++        )
++        self.review["input_manifest_sha256"] = self.pipeline["input_manifest_sha256"]
++        self.review["complete_coverage_sha256"] = self.pipeline["union_sha256"]
++        self.write(self.bundle / "pipeline-receipt.json", self.pipeline)
++
++    def test_multi_page_visual_review_binds_its_original_page_sheet(self) -> None:
++        ADMIT.verify_visual(self.root, self.bundle, self.review, 3154)
++        self.review["review_media"][0]["path"] = (
++            (self.bundle / "page-1/audit/review/fixture-whole-timeline.jpg")
++            .relative_to(self.root)
++            .as_posix()
++        )
++        self.review["review_media"][0]["sha256"] = ADMIT.digest(
++            self.root / self.review["review_media"][0]["path"]
++        )
++        with self.assertRaisesRegex(ValueError, "thumbnail or short prefix"):
++            ADMIT.verify_visual(self.root, self.bundle, self.review, 3154)
++
++    def test_prefix_or_changed_image_cannot_be_called_a_full_visual_review(
++        self,
++    ) -> None:
++        for change in (
++            {"reviewed_duration_seconds": 228},
++            {"manual_media_review_complete": False},
++            {"manual_short_repeat_observed": True},
++        ):
++            with self.subTest(change=change), self.assertRaises(ValueError):
++                ADMIT.verify_visual(
++                    self.root, self.bundle, {**self.review, **change}, 3154
++                )
++        self.sheet.write_bytes(b"changed fixture")
++        with self.assertRaisesRegex(ValueError, "bytes differ"):
++            ADMIT.verify_visual(self.root, self.bundle, self.review, 3154)
++
++    def test_ordinary_two_page_union_requires_exact_native_recomputation(self) -> None:
++        merger = SimpleNamespace(
++            merge_receipts=lambda *_args: copy.deepcopy(self.union)
++        )
++        with patch.object(ADMIT, "module", return_value=merger):
++            pipeline, result = ADMIT.verify_union(self.bundle, self.review)
++        self.assertEqual(pipeline["run_id"], "123")
++        self.assertEqual(result["duration_seconds"], 3154)
++        broken = {**self.union, "coverage_complete": False}
++        with (
++            patch.object(
++                ADMIT,
++                "module",
++                return_value=SimpleNamespace(merge_receipts=lambda *_args: broken),
++            ),
++            self.assertRaisesRegex(ValueError, "incomplete"),
++        ):
++            ADMIT.verify_union(self.bundle, self.review)
++
++    def test_partial_original_input_and_forged_union_are_rejected(self) -> None:
++        self.manifest["candidates"][0]["source_range_seconds"] = [0, 228]
++        self.write(self.bundle / "input-manifest.json", self.manifest)
++        self.refresh_bindings()
++        with self.assertRaisesRegex(ValueError, "prefix"):
++            ADMIT.verify_union(self.bundle, self.review)
++        del self.manifest["candidates"][0]["source_range_seconds"]
++        self.write(self.bundle / "input-manifest.json", self.manifest)
++        self.refresh_bindings()
++        self.pipeline["coverage_complete"] = False
++        self.write(self.bundle / "pipeline-receipt.json", self.pipeline)
++        with self.assertRaisesRegex(ValueError, "partial"):
++            ADMIT.verify_union(self.bundle, self.review)
++
++    def test_artifact_bytes_are_compared_without_extracting_or_executing(self) -> None:
++        archive = self.root / "actual-unit-artifact.zip"
++        with zipfile.ZipFile(archive, "w") as zipped:
++            for path in self.bundle.rglob("*"):
++                if path.is_file():
++                    zipped.write(
++                        path,
++                        "runner/evidence/" + path.relative_to(self.bundle).as_posix(),
++                    )
++        ADMIT.compare_archive(self.bundle, archive)
++        self.sheet.write_bytes(b"fabricated replacement unit bytes")
++        with self.assertRaises(ValueError):
++            ADMIT.compare_archive(self.bundle, archive)
++
++    def test_historical_seal_rejects_mutated_native_receipts(self) -> None:
++        path = self.root / "docs/fireplace-media/fixture/review.json"
++        self.write(path, self.review)
++        source = {
++            "admission": {
++                "review_file": path.relative_to(self.root).as_posix(),
++                "review_sha256": ADMIT.digest(path),
++                "bundle_sha256": ADMIT.bundle_digest(self.bundle),
++            }
++        }
++        ADMIT.preserve_historical_admission(self.root, source)
++        self.write(self.bundle / "page-1/audit/receipt.json", {"fabricated": True})
++        with self.assertRaisesRegex(ValueError, "changed"):
++            ADMIT.preserve_historical_admission(self.root, source)
++
++    def test_previous_git_commit_alone_is_not_approval(self) -> None:
++        path = self.root / "previous.json"
++        self.write(
++            path, {"sources": [{"id": "youtube-abcdefghijk", "selectable": True}]}
++        )
++        api = SimpleNamespace(
++            RAW_ROOT="https://fixed.example",
++            CATALOG_PATH="catalog.json",
++            fetch=lambda _url: path.read_bytes(),
++            trusted_workflow_id=lambda: 123,
++            api=lambda _endpoint: {"workflow_runs": []},
++        )
++        with (
++            patch.object(ADMIT, "module", return_value=api),
++            self.assertRaisesRegex(ValueError, "no successful main"),
++        ):
++            ADMIT.known_previous(self.root, path, "a" * 40)
++
++
++class CatalogPublisherIdentityTests(unittest.TestCase):
++    """Require real successful main CI before any generated data PR."""
++
++    def test_rejects_fork_pull_request_or_wrong_revision(self) -> None:
++        spec = importlib.util.spec_from_file_location(
++            "catalog_publisher", ROOT / "scripts/ci/publish_fireplace_catalog.py"
++        )
++        publisher = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(publisher)
++        run = {
++            "path": publisher.WORKFLOW,
++            "head_sha": "a" * 40,
++            "head_branch": "main",
++            "event": "push",
++            "status": "completed",
++            "conclusion": "success",
++            "repository": {"full_name": publisher.REPOSITORY},
++            "head_repository": {"full_name": publisher.REPOSITORY},
++        }
++        publisher.validate_run(run, "a" * 40)
++        for change in (
++            {"head_sha": "b" * 40},
++            {"event": "pull_request"},
++            {"conclusion": "failure"},
++            {"head_repository": {"full_name": "unrelated/repository"}},
++        ):
++            with self.subTest(change=change), self.assertRaises(ValueError):
++                publisher.validate_run({**run, **change}, "a" * 40)
+diff --git a/tests/fireplace_media/test_catalog_intake.py b/tests/fireplace_media/test_catalog_intake.py
+new file mode 100644
+index 0000000..3881b22
+--- /dev/null
++++ b/tests/fireplace_media/test_catalog_intake.py
+@@ -0,0 +1,81 @@
++# Copyright (c) 2026 alex-mextner
++"""Keep full-media intake separate from owner exceptions and metadata claims."""
++
++import importlib.util
++import json
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).parents[2]
++SPEC = importlib.util.spec_from_file_location(
++    "catalog_audit", ROOT / "scripts/ci/run_fireplace_catalog_audit.py"
++)
++PIPELINE = importlib.util.module_from_spec(SPEC)
++SPEC.loader.exec_module(PIPELINE)
++
++
++class IntakeContractTests(unittest.TestCase):
++    """Exercise source boundaries and truthful owner exceptions."""
++
++    def setUp(self) -> None:
++        self.item = {
++            "id": "abcdefghijk",
++            "url": "https://www.youtube.com/watch?v=abcdefghijk",
++            "duration_seconds": 3154,
++            "fire_roi": [0.1, 0.2, 0.4, 0.5],
++            "provenance_status": "candidate",
++        }
++
++    def selected(self, **change: object) -> dict:
++        return PIPELINE.selected_candidate(
++            {"candidates": [{**self.item, **change}]}, "abcdefghijk"
++        )
++
++    def test_shorter_complete_recording_is_not_rejected_by_duration(self) -> None:
++        self.assertEqual(self.selected()["duration_seconds"], 3154)
++
++    def test_refuses_private_provider_url_or_automatic_approval(self) -> None:
++        for change in (
++            {"url": "http://127.0.0.1/private"},
++            {"url": self.item["url"] + "&token=secret"},
++            {"provenance_status": "approved"},
++            {"source_range_seconds": [0, 228]},
++            {"input_files": {"video": "prefix.mp4"}},
++        ):
++            with self.subTest(change=change), self.assertRaises(ValueError):
++                self.selected(**change)
++
++    def test_refuses_unknown_duration_and_outside_region(self) -> None:
++        for change in (
++            {"duration_seconds": 0},
++            {"duration_seconds": True},
++            {"duration_seconds": float("nan")},
++            {"fire_roi": [0.8, 0.1, 0.5, 0.5]},
++            {"fire_roi": [0.1, 0.1, 0, 0.5]},
++        ):
++            with self.subTest(change=change), self.assertRaises(ValueError):
++                self.selected(**change)
++
++    def test_catalog_preserves_real_source_identity_and_honest_seasons(self) -> None:
++        catalog = json.loads((ROOT / "scripts/host/kodi_fireplaces.json").read_text())
++        selected = {s["id"]: s for s in catalog["sources"] if s.get("selectable")}
++        self.assertGreaterEqual(len(selected), 5)
++        self.assertGreaterEqual(len({x["content_id"] for x in selected.values()}), 5)
++        for ident in ("youtube-WEwmnDa2s9k", "youtube-q87NJ-696WM"):
++            self.assertEqual(selected[ident]["themes"], ["halloween"])
++            self.assertEqual(
++                selected[ident]["scene_family"], "autumn-stone-hearth-pumpkins"
++            )
++            self.assertNotEqual(selected[ident]["verification"]["status"], "approved")
++        for ident in (
++            "local-fogforest-christmas-room-30m",
++            "local-aframe-winter-house-90m",
++        ):
++            self.assertEqual(selected[ident]["themes"], ["christmas"])
++        self.assertEqual(selected["youtube-nHLrPFCkhN4"]["themes"], [])
++        self.assertEqual(
++            selected["youtube-nHLrPFCkhN4"]["verification"]["status"], "candidate"
++        )
++        for item in selected.values():
++            self.assertTrue(item["theme_evidence"])
++            self.assertTrue(item["scene_family_evidence"])
+diff --git a/tests/fireplace_media/test_catalog_prepare.py b/tests/fireplace_media/test_catalog_prepare.py
+new file mode 100644
+index 0000000..5cc315a
+--- /dev/null
++++ b/tests/fireplace_media/test_catalog_prepare.py
+@@ -0,0 +1,101 @@
++# Copyright (c) 2026 alex-mextner
++"""Exercise actual discovery handoff, seasonal request bounds and metadata limits."""
++
++import importlib.util
++import unittest
++from datetime import date
++from pathlib import Path
++
++ROOT = Path(__file__).parents[2]
++SPEC = importlib.util.spec_from_file_location(
++    "catalog_prepare", ROOT / "scripts/ci/prepare_fireplace_audit.py"
++)
++PREPARE = importlib.util.module_from_spec(SPEC)
++SPEC.loader.exec_module(PREPARE)
++
++
++class CatalogQueueTests(unittest.TestCase):
++    """Ensure future discovered rows actually reach audits without being approved."""
++
++    def candidate(self, ident: str = "abcdefghijk") -> dict:
++        return {
++            "youtube_id": ident,
++            "title": "Fictional filmed room fixture",
++            "duration_seconds": 3154,
++            "selectable": False,
++            "reasons": [],
++            "verification": {"status": "candidate"},
++        }
++
++    def test_actual_queue_contributes_work_alongside_curated_intake(self) -> None:
++        row = self.candidate()
++        result = PREPARE.prepare(
++            {"version": 1, "candidates": [row]},
++            {"candidates": [{"id": "bcdefghijkl", "duration_seconds": 7200}]},
++            {"sources": []},
++        )
++        self.assertEqual(
++            result["selection"]["selected_ids"], ["abcdefghijk", "bcdefghijkl"]
++        )
++        self.assertEqual(result["selection"]["runnable_discovery_rows"], 1)
++        self.assertEqual(result["candidates"][0]["fire_roi"], [0, 0, 1, 1])
++        self.assertEqual(result["candidates"][0]["provenance_status"], "candidate")
++        self.assertFalse(row["selectable"])
++        self.assertFalse(result["selection"]["metadata_grants_approval"])
++
++    def test_unknown_rejected_duplicate_and_known_rows_never_enter_audit(self) -> None:
++        unknown = self.candidate("bcdefghijkl")
++        unknown["duration_seconds"] = None
++        rejected = self.candidate("cdefghijklm")
++        rejected["reasons"] = ["creator_ai_disclosure"]
++        duplicate = self.candidate("defghijklmn")
++        result = PREPARE.prepare(
++            {"candidates": [self.candidate(), unknown, rejected, duplicate, duplicate]},
++            {"candidates": []},
++            {"sources": [{"youtube_id": "abcdefghijk"}]},
++        )
++        self.assertEqual(result["candidates"], [])
++
++    def test_manual_request_does_not_create_an_unreviewed_intake(self) -> None:
++        with self.assertRaises(ValueError):
++            PREPARE.prepare(
++                {"candidates": []},
++                {"candidates": []},
++                {"sources": []},
++                requested=["abcdefghijk"],
++            )
++
++    def test_curated_roi_for_same_discovered_recording_is_used_once(self) -> None:
++        selected = PREPARE.prepare(
++            {"candidates": [self.candidate()]},
++            {"candidates": [{"id": "abcdefghijk", "fire_roi": [0.1, 0.2, 0.3, 0.4]}]},
++            {"sources": []},
++        )
++        self.assertEqual(len(selected["candidates"]), 1)
++        self.assertEqual(selected["candidates"][0]["fire_roi"], [0.1, 0.2, 0.3, 0.4])
++
++    def test_seasonal_queries_rotate_room_types_without_more_requests(self) -> None:
++        ambient = PREPARE.ambient_module()
++        autumn = ambient.fireplace_profile(date(2026, 10, 1))
++        winter = ambient.fireplace_profile(date(2026, 12, 6))
++        summer = ambient.fireplace_profile(date(2026, 6, 6))
++        self.assertIn("Halloween", autumn.queries[-1])
++        self.assertIn("Christmas", winter.queries[-1])
++        self.assertNotIn("Halloween", " ".join(summer.queries))
++        self.assertNotIn("Christmas", " ".join(summer.queries))
++        for profile in (autumn, winter, summer):
++            self.assertEqual(len(ambient.index_sources(profile)), 5)
++            self.assertEqual(profile.seeds, ambient.FIREPLACES.seeds)
++        self.assertNotEqual(
++            summer.queries[1],
++            ambient.fireplace_profile(date(2026, 6, 13)).queries[1],
++        )
++
++    def test_unrelated_feed_walks_do_not_use_audit_slots(self) -> None:
++        ambient = PREPARE.ambient_module()
++        rows = [
++            {"title": "Walking tour through a city"},
++            {"title": "Walking past a real fireplace room"},
++            {"title": "Unclear title requires metadata"},
++        ]
++        self.assertEqual(ambient.fireplace_index_items(rows), rows[1:])
+diff --git a/tests/fireplace_media/test_catalog_sync.py b/tests/fireplace_media/test_catalog_sync.py
+new file mode 100644
+index 0000000..ffe06c6
+--- /dev/null
++++ b/tests/fireplace_media/test_catalog_sync.py
+@@ -0,0 +1,322 @@
++# Copyright (c) 2026 alex-mextner
++"""Protect catalog history, source identity, CI lineage and writer preimages."""
++
++from __future__ import annotations
++
++import copy
++import importlib.util
++import io
++import json
++import stat
++import sys
++import tempfile
++import unittest
++from contextlib import redirect_stdout
++from pathlib import Path
++from unittest.mock import patch
++
++ROOT = Path(__file__).parents[2]
++SPEC = importlib.util.spec_from_file_location(
++    "catalog_sync", ROOT / "scripts/host/ha_kodi_fireplace_catalog_sync.py"
++)
++SYNC = importlib.util.module_from_spec(SPEC)
++sys.modules[SPEC.name] = SYNC
++SPEC.loader.exec_module(SYNC)
++
++
++def encoded(value: dict) -> bytes:
++    """Encode exact deterministic fixture bytes."""
++    return (json.dumps(value, sort_keys=True, indent=2) + "\n").encode()
++
++
++class CatalogSynchronizationTests(unittest.TestCase):
++    """Exercise the real writer against isolated files without network or actors."""
++
++    def setUp(self) -> None:
++        temporary = tempfile.TemporaryDirectory()
++        self.addCleanup(temporary.cleanup)
++        self.root = Path(temporary.name)
++        self.catalog = self.root / "catalog.json"
++        self.state = self.root / "private/baseline.json"
++        self.state.parent.mkdir()
++        self.data = json.loads((ROOT / "scripts/host/kodi_fireplaces.json").read_text())
++        self.raw = encoded(self.data)
++        self.catalog.write_bytes(self.raw)
++        self.catalog.chmod(0o640)
++        self.baseline = {
++            "schema": "fireplace-catalog-baseline/v1",
++            "source_sha": "a" * 40,
++            "catalog_sha256": SYNC.checksum(self.raw),
++            "catalog_generation": self.data["catalog_generation"],
++            "catalog_contract_version": SYNC.CONTRACT,
++        }
++        SYNC.write_json(self.state, self.baseline)
++        self.policy = self.root / "fireplace-policy.json"
++        self.policy.write_bytes(
++            b'{"shows":{"known":7},"preferences":{"known":"favorite"}}\n'
++        )
++
++    def candidate(self) -> dict:
++        """Make a distinct fictional source, explicitly limited to the unit fixture."""
++        result = copy.deepcopy(self.data)
++        result["catalog_generation"] += 1
++        result["previous_catalog_sha256"] = self.baseline["catalog_sha256"]
++        result["sources"].append(
++            {
++                "id": "youtube-abcdefghijk",
++                "kind": "youtube",
++                "youtube_id": "abcdefghijk",
++                "content_id": "recording-abcdefghijk",
++                "selectable": True,
++                "title": "Fictional unit fixture",
++                "duration_seconds": 3154,
++                "themes": [],
++                "theme_evidence": ["fixture:visual"],
++                "scene_family": "fixture-independent-room",
++                "scene_family_evidence": ["fixture:visual"],
++                "verification": {
++                    "status": "approved",
++                    "real_recording": True,
++                    "room_visible": True,
++                    "video_loop_seconds": "none",
++                    "audio_loop_seconds": "none",
++                    "evidence": ["fixture:full-native-union"],
++                },
++                "admission": {
++                    "evidence": ["fixture:visual-admission"],
++                    "review_sha256": "d" * 64,
++                },
++            }
++        )
++        return result
++
++    def apply(self, candidate: dict) -> dict:
++        """Apply fixture data through the real transaction and shared lock."""
++        raw = encoded(candidate)
++        release = SYNC.ReviewedCatalog("b" * 40, 123, SYNC.checksum(raw))
++        with SYNC.catalog_lock(self.state):
++            return SYNC.apply_catalog(
++                self.catalog, self.state, raw, release, self.baseline["catalog_sha256"]
++            )
++
++    def test_catalog_growth_preserves_old_sources_owner_mode_and_show_history(
++        self,
++    ) -> None:
++        policy = self.policy.read_bytes()
++        owner = (self.catalog.stat().st_uid, self.catalog.stat().st_gid)
++        result = self.apply(self.candidate())
++        self.assertEqual(self.policy.read_bytes(), policy)
++        self.assertEqual(stat.S_IMODE(self.catalog.stat().st_mode), 0o640)
++        self.assertEqual(
++            (self.catalog.stat().st_uid, self.catalog.stat().st_gid), owner
++        )
++        self.assertEqual(
++            result["catalog_sha256"], SYNC.checksum(self.catalog.read_bytes())
++        )
++        self.assertEqual(
++            json.loads(self.catalog.read_bytes())["sources"][:-1], self.data["sources"]
++        )
++        backup = (
++            self.state.parent
++            / "catalog-backups"
++            / (self.baseline["catalog_sha256"] + ".json")
++        )
++        self.assertEqual(backup.read_bytes(), self.raw)
++        self.assertFalse(self.state.with_suffix(".pending.json").exists())
++
++    def test_cannot_remove_lena_or_change_an_existing_local_cache(self) -> None:
++        missing, changed = self.candidate(), self.candidate()
++        missing["sources"] = [
++            s for s in missing["sources"] if s["id"] != "youtube-nHLrPFCkhN4"
++        ]
++        local = next(
++            s for s in changed["sources"] if s["id"] == "local-aframe-winter-house-90m"
++        )
++        local["sha256"] = "0" * 64
++        for candidate in (missing, changed):
++            with self.assertRaises(SYNC.CatalogError):
++                self.apply(candidate)
++            self.assertEqual(self.catalog.read_bytes(), self.raw)
++
++    def test_metadata_or_unknown_recurrence_cannot_admit_a_recording(self) -> None:
++        for field, value in (
++            ("real_recording", None),
++            ("room_visible", False),
++            ("video_loop_seconds", 82.15),
++            ("audio_loop_seconds", None),
++        ):
++            candidate = self.candidate()
++            candidate["sources"][-1]["verification"][field] = value
++            with self.subTest(field=field), self.assertRaises(SYNC.CatalogError):
++                self.apply(candidate)
++            self.assertEqual(self.catalog.read_bytes(), self.raw)
++
++    def test_new_owner_exception_or_unbound_admission_cannot_be_added(self) -> None:
++        exception, missing = self.candidate(), self.candidate()
++        exception["sources"][-1]["selection"] = {
++            "basis": "user_selected",
++            "evidence": ["fixture:invented-request"],
++        }
++        del missing["sources"][-1]["admission"]
++        for candidate in (exception, missing):
++            with self.assertRaises(SYNC.CatalogError):
++                self.apply(candidate)
++
++    def test_existing_candidate_promotion_also_requires_bound_admission(self) -> None:
++        candidate = self.candidate()
++        admitted = candidate["sources"].pop()
++        original = copy.deepcopy(admitted)
++        original["selectable"] = False
++        del original["admission"]
++        old = copy.deepcopy(self.data)
++        old["sources"].append(original)
++        candidate["sources"].append(admitted)
++        SYNC.preserve_installed(old, candidate)
++        del admitted["admission"]
++        with self.assertRaisesRegex(SYNC.CatalogError, "admission_missing"):
++            SYNC.preserve_installed(old, candidate)
++
++    def test_operator_context_is_exact_and_expires_after_release(self) -> None:
++        with SYNC.catalog_lock(self.state) as held:
++            held.validate(self.state)
++            with self.assertRaisesRegex(SYNC.CatalogError, "not_held"):
++                held.validate(self.state.parent / "another.json")
++        with self.assertRaisesRegex(SYNC.CatalogError, "not_held"):
++            held.validate(self.state)
++
++    def test_current_installation_ahead_of_main_is_not_downgraded(self) -> None:
++        candidate = self.candidate()
++        candidate["catalog_generation"] = self.baseline["catalog_generation"]
++        with (
++            patch.object(SYNC, "api") as api,
++            self.assertRaisesRegex(SYNC.CatalogError, "downgrade"),
++        ):
++            SYNC.lineage(
++                self.baseline, candidate, "c" * 40, SYNC.checksum(encoded(candidate))
++            )
++        api.assert_not_called()
++
++    def test_unrelated_newer_generation_does_not_authorize_replacement(self) -> None:
++        candidate = self.candidate()
++        del candidate["previous_catalog_sha256"]
++        relation = {"status": "diverged", "merge_base_commit": {"sha": "d" * 40}}
++        with (
++            patch.object(SYNC, "api", return_value=relation),
++            self.assertRaisesRegex(SYNC.CatalogError, "not_descendant"),
++        ):
++            SYNC.lineage(
++                self.baseline, candidate, "c" * 40, SYNC.checksum(encoded(candidate))
++            )
++
++    def test_exact_reviewed_predecessor_supports_a_squash_merge(self) -> None:
++        candidate = self.candidate()
++        with patch.object(SYNC, "api") as api:
++            SYNC.lineage(
++                self.baseline, candidate, "c" * 40, SYNC.checksum(encoded(candidate))
++            )
++        api.assert_not_called()
++
++    def test_newer_installer_preimage_is_preserved(self) -> None:
++        newer = encoded({**self.data, "catalog_generation": 99})
++        self.catalog.write_bytes(newer)
++        with self.assertRaisesRegex(SYNC.CatalogError, "preimage_changed"):
++            self.apply(self.candidate())
++        self.assertEqual(self.catalog.read_bytes(), newer)
++
++    def test_operator_and_updater_cannot_hold_the_same_lock(self) -> None:
++        with (
++            SYNC.catalog_lock(self.state),
++            self.assertRaises(BlockingIOError),
++            SYNC.catalog_lock(self.state),
++        ):
++            self.fail("Second writer acquired the lock")
++
++    def interrupted_write(self) -> bytes:
++        """Interrupt after data replacement but before baseline persistence."""
++        writer = SYNC.write_json
++
++        def fail_baseline(path: Path, value: dict) -> None:
++            if path == self.state:
++                message = "simulated interruption"
++                raise OSError(message)
++            writer(path, value)
++
++        candidate = self.candidate()
++        with (
++            patch.object(SYNC, "write_json", side_effect=fail_baseline),
++            self.assertRaises(OSError),
++        ):
++            self.apply(candidate)
++        return encoded(candidate)
++
++    def test_process_restart_finishes_its_exact_pending_transaction(self) -> None:
++        raw = self.interrupted_write()
++        with SYNC.catalog_lock(self.state):
++            SYNC.recover(self.catalog, self.state)
++        self.assertEqual(self.catalog.read_bytes(), raw)
++        self.assertEqual(
++            json.loads(self.state.read_bytes())["catalog_sha256"], SYNC.checksum(raw)
++        )
++        self.assertFalse(self.state.with_suffix(".pending.json").exists())
++
++    def test_recovery_does_not_overwrite_a_third_catalog(self) -> None:
++        self.interrupted_write()
++        newer = encoded({**self.data, "catalog_generation": 99})
++        self.catalog.write_bytes(newer)
++        with (
++            SYNC.catalog_lock(self.state),
++            self.assertRaisesRegex(SYNC.CatalogError, "preimage_changed"),
++        ):
++            SYNC.recover(self.catalog, self.state)
++        self.assertEqual(self.catalog.read_bytes(), newer)
++
++    def test_ci_identity_requires_exact_successful_workflow_repository_and_sha(
++        self,
++    ) -> None:
++        valid = {
++            "workflow_id": 123,
++            "path": SYNC.WORKFLOW,
++            "head_sha": "a" * 40,
++            "event": "push",
++            "status": "completed",
++            "conclusion": "success",
++            "head_branch": "main",
++            "repository": {"full_name": SYNC.REPOSITORY},
++            "head_repository": {"full_name": SYNC.REPOSITORY},
++        }
++        SYNC.check_run(valid, "a" * 40, 123, main_only=True)
++        for changes in (
++            {"path": ".github/workflows/unrelated.yml"},
++            {"head_sha": "b" * 40},
++            {"conclusion": "failure"},
++            {"status": "queued"},
++            {"head_branch": "feature"},
++            {"head_repository": {"full_name": "another/repository"}},
++        ):
++            with self.subTest(changes=changes), self.assertRaises(SYNC.CatalogError):
++                SYNC.check_run({**valid, **changes}, "a" * 40, 123, main_only=True)
++
++    def test_untrusted_origin_is_rejected_before_network_access(self) -> None:
++        with (
++            patch.object(SYNC.urllib.request, "build_opener") as opener,
++            self.assertRaises(SYNC.CatalogError),
++        ):
++            SYNC.fetch("http://127.0.0.1:8123/api/states")
++        opener.assert_not_called()
++
++    def test_failed_cli_reports_private_autolog_at_both_boundaries(self) -> None:
++        output = io.StringIO()
++        with (
++            patch.object(sys, "argv", ["catalog-sync", "install"]),
++            redirect_stdout(output),
++        ):
++            self.assertEqual(SYNC.main(), 1)
++        records = [json.loads(line) for line in output.getvalue().splitlines()]
++        self.assertEqual([r["stage"] for r in records], ["start", "end"])
++        self.assertEqual(records[0]["autolog"], records[1]["autolog"])
++        path = Path(records[0]["autolog"])
++        try:
++            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
++            self.assertEqual(len(path.read_text().splitlines()), 2)
++        finally:
++            path.unlink()

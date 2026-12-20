@@ -1,0 +1,4 @@
+start preserve owned evidence and clear owned temporary logs
+{"path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/catalog-review-blocker-receipt.json", "sha256": "12def81596cefc7efa546459b26fcd24dfc1f2a6d9327ef4d9fcdbd8a4223c65"}
+{"path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/catalog-review-blocker-receipt.md", "sha256": "4ec29cc0ce6a02c201dad1ad8a2fe516c7f2f8f0dc529ea5ea80136f588ed81d"}
+end success; source/account/live state unchanged

@@ -1,0 +1,15 @@
+{
+  "schema": "fireplace-catalog-audit/v1",
+  "candidate_id": "uC0PQg8SxRY",
+  "source_sha": "389fd107989fca418ff666fc5e90ff4d380d47a9",
+  "run_id": "47715378227",
+  "workflow": ".github/workflows/fireplace-catalog-audit.yml",
+  "approved_for_catalog": false,
+  "status": "blocked",
+  "retryable": true,
+  "error_class": "RuntimeError",
+  "blocked_reason": "provider_sign_in_required",
+  "at": "2026-12-06T23:20:08.600460+00:00",
+  "returncode": 1,
+  "elapsed_seconds": 2.42
+}

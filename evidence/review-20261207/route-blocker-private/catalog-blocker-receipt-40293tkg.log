@@ -1,0 +1,4 @@
+{"phase": "start", "operation": "save compact blocker receipt"}
+{"phase": "saved", "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/catalog-review-blocker-receipt.json", "sha256": "c70b5e9e3c885b8fdf92a87f36fad4835c022b19e994417694aed904085c9792", "bytes": 5658}
+{"phase": "saved", "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/catalog-review-blocker-receipt.md", "sha256": "7a114716fe485de151965f9340b456984ff1e1108c7b89811500639cf22166e4", "bytes": 3289}
+{"phase": "end", "result": "success", "restricted_mutations": 0, "new_source_dispatches": 0}

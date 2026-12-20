@@ -1,0 +1,19 @@
+{
+  "schema": "fireplace-catalog-release/v1",
+  "source_sha": "bc434251c9ce3a2dc59ccd86586fe17b58d9d228",
+  "run_id": "47718997973",
+  "catalog_sha256": "312c871532dd29f5118bb3ed057c6df67c4466fb375c7ac3c07cbe0177dd561d",
+  "catalog_generation": 1,
+  "added_recording_ids": [],
+  "requires_normal_review_and_merge": false,
+  "source_count": 20,
+  "selectable_recordings": 5,
+  "selectable_scene_families": 4,
+  "new_audited_recording_ids": [],
+  "retained_audited_recording_ids": [],
+  "owner_exception_ids": [
+    "youtube-WEwmnDa2s9k",
+    "youtube-nHLrPFCkhN4",
+    "youtube-q87NJ-696WM"
+  ]
+}

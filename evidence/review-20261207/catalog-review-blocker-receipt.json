@@ -1,0 +1,156 @@
+{
+  "schema": "fireplace-native-review-blocker/v1",
+  "created_at_utc": "2026-12-07T00:47:04.278940+00:00",
+  "status": "prepared_unreviewed_source_waiting_for_supported_route",
+  "canonical_tasks": [
+    {
+      "ref": "review-cli#781",
+      "url": "https://git.hyperide.ai/ultrabricks/review-cli/issues/781",
+      "status": "TODO",
+      "finding": "Supported health recheck unimplemented; historical manual cooldown clear not reused."
+    },
+    {
+      "ref": "review-cli#848",
+      "url": "https://git.hyperide.ai/ultrabricks/review-cli/issues/848",
+      "status": "TODO/P1",
+      "finding": "Unified availability/stale-window fix open; PR860 implemented the current unpinned fallback."
+    }
+  ],
+  "source": {
+    "base": "4875858e06c70b2c5969b9b6252ae8b8014ed167",
+    "unreviewed_checkpoint": "bc434251c9ce3a2dc59ccd86586fe17b58d9d228",
+    "worktree": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/.worktrees/fireplace-catalog-reviewed-20261207",
+    "patch": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/staged-catalog-final-pending-review.patch",
+    "patch_sha256": "03a8f730f548803c3e46e43c3d72df14df2368349f331e65d68fd4a16c906111",
+    "checkpoint": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/catalog-work-checkpoint.json",
+    "checkpoint_sha256": "4f0326fd8a0474b2427dd8d9deaf6271455b9526fc891a6923deccc22295c51a",
+    "reviewed": false
+  },
+  "installed_route": {
+    "version": "review 0.89.0",
+    "home_source": "/home/ultra/work/chatgpt-callers/3d453d2df2a7866b7b5b64391ff7a0896f950de9/review/lib/python3.13/site-packages/reviewlib",
+    "guard": "omp_codex_pool.py:254-259 refuses any held peer; backends_omp.py:593-600 preserves this guard; 714-720 strips inherited OMP_CREDENTIAL_ID",
+    "profile_binding": "backends_omp.py:1050-1073 resolves one agent directory for both auth probe and seat launch",
+    "approved_peers": [
+      "omp:anthropic/claude-opus-5-5",
+      "omp:openai-codex/gpt-6.1-sol"
+    ]
+  },
+  "observed_usage": {
+    "at_utc": "2026-12-07T00:23:21.824Z",
+    "credential9_weekly_percent": 2,
+    "credential14_weekly_percent": 80,
+    "configured_weekly_cap_percent": 80,
+    "reason": "Capacity9 exists but unpinned OMP can select held14; no supported per-invocation credential pin. No new key needed.",
+    "anthropic": "Remaining valid account100%; two other refresh tokens expired."
+  },
+  "native_guard_outcomes": [
+    {
+      "job": "20261207T001736Z-ce37b9",
+      "host": "clvm",
+      "exit": 10,
+      "model_calls": 0,
+      "records": 0,
+      "stamp": false
+    },
+    {
+      "job": "20261207T002058Z-7ee241",
+      "host": "home",
+      "exit": 10,
+      "model_calls": 0,
+      "records": 0,
+      "stamp": false
+    }
+  ],
+  "direct_seat": {
+    "health_at_utc": "2026-12-07T00:23:47Z",
+    "probed": false,
+    "hold_until_utc": "2026-12-10T07:39:00Z",
+    "hold_respected": true
+  },
+  "existing_profiles": {
+    "home": "Earlier esb-352-review had no agent.db",
+    "clvm": "No named profiles",
+    "ubuntu_pc": {
+      "name": "esb-352-review",
+      "db_exists": true,
+      "auth_credential_rows": 0,
+      "usage_reports_codex": 0,
+      "usage_reports_anthropic": 0,
+      "resolved_agent_dir": "/home/ultra/.omp/profiles/esb-352-review/agent",
+      "PI_override_present": false,
+      "owner_metadata": "No dedicated profile instruction/config files found; AGENTS322 permits Ubuntu for HA. No credentials reused.",
+      "health_at_utc": "2026-12-07T00:46:16Z",
+      "health_probed": false,
+      "health": "Both providers not authenticated",
+      "full_four_role_plan_exit": 10,
+      "source_dispatched": false
+    },
+    "logs": [
+      "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-omp-profile-inventory-w1hbz_d0.log",
+      "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-existing-profile-usage-5kcqls2q.log",
+      "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-profile-guard-plan-98zlw4c7.log"
+    ]
+  },
+  "resume": {
+    "normal_command": "REVIEW_REMOTE=home review-remote diff --staged --task 197 --ux --level deep --json --detach -C /run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/.worktrees/fireplace-catalog-reviewed-20261207 -o /run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/catalog-review-resumed.json",
+    "prerequisite": "A real supported route-state change or separately authorized native caller repair; unchanged commands remain blocked. Empty profile is not eligible.",
+    "next": "Full combined staged review, normal P0-P2 fixes/review, reviewed commit, exact-commit CI. No branch-specific source dispatch now.",
+    "executed": false
+  },
+  "shared_lock_api": {
+    "module": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/.worktrees/fireplace-catalog-reviewed-20261207/scripts/host/ha_kodi_fireplace_catalog_sync.py",
+    "call": "with catalog_lock(state_path) as held: install_under_lock(held, catalog_path, staged_source_path, ReviewedCatalog(source_sha, run_id, catalog_sha256), fresh_previous_sha256)",
+    "ReviewedCatalog_types": [
+      "str",
+      "int",
+      "str"
+    ],
+    "returns": "baseline dict: schema, source_sha, catalog_sha256, catalog_generation, catalog_contract_version, run_id, at",
+    "operator_pending_overlay": "Optional deadline_monotonic; bounded/reaped read-only HTTP proof including lineage; writer/journal not killed. Separate operator-owned delta, excluded from patch SHA above."
+  },
+  "effects": {
+    "account_profile_credential_config_caps_exclusions_holds_mutations": 0,
+    "live_catalog_service_power_playback_mutations": 0,
+    "new_source_dispatches": 0,
+    "new_verified_recordings": 0
+  },
+  "private_evidence_logs": [
+    {
+      "original_tmp": "/tmp/catalog-api-read-sl85pkbt.log",
+      "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-api-read-sl85pkbt.log",
+      "sha256": "931025a4eefb41a84ff9451eb6e281b90c506fb3e4a7a0d998b673e04a0b37b3"
+    },
+    {
+      "original_tmp": "/tmp/catalog-omp-profile-inventory-w1hbz_d0.log",
+      "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-omp-profile-inventory-w1hbz_d0.log",
+      "sha256": "9fc102770ae0b5de1b8bc5f885e722da8f425dbedb76bc905d7f582146a24772"
+    },
+    {
+      "original_tmp": "/tmp/catalog-existing-profile-metadata-mabszg37.log",
+      "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-existing-profile-metadata-mabszg37.log",
+      "sha256": "bb94191235e97a391ca788362e46d2e94fc1f38554c0acd025f918530bae76a3"
+    },
+    {
+      "original_tmp": "/tmp/catalog-existing-profile-usage-5kcqls2q.log",
+      "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-existing-profile-usage-5kcqls2q.log",
+      "sha256": "9d9b0771b4233e627b5e2b7ba3edc1162d5b62cd8b3f8b8cacd8eb5ffefa008e"
+    },
+    {
+      "original_tmp": "/tmp/catalog-profile-route-source-z1m226yq.log",
+      "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-profile-route-source-z1m226yq.log",
+      "sha256": "b7cd526a054ecee2d547e9f7083a92422d585c81df1bf24a4ab40e9303839b24"
+    },
+    {
+      "original_tmp": "/tmp/catalog-profile-guard-plan-98zlw4c7.log",
+      "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-profile-guard-plan-98zlw4c7.log",
+      "sha256": "4c93ce88c596fede8a484db6a8880a3858e5a29bcea920ca45c6028cb47b56af"
+    },
+    {
+      "original_tmp": "/tmp/catalog-blocker-receipt-40293tkg.log",
+      "path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-blocker-receipt-40293tkg.log",
+      "sha256": "df4d0bde75415e64787eb0ddc3f679b18fe11e576610c7ca8c99cfd60df5e067"
+    }
+  ],
+  "finalize_log": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/review-20261207/route-blocker-private/catalog-blocker-finalize-np7sdxik.log"
+}

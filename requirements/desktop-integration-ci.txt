@@ -1,7 +1,0 @@
-# Home Assistant matches the running production container (aiohttp comes with it).
-homeassistant==2026.9.3
-pytest==9.2.0
-pytest-asyncio==1.5.0
-PyYAML==6.0.3
-# The physical-desktop verifier decodes RFB frames with Pillow.
-pillow==12.3.0

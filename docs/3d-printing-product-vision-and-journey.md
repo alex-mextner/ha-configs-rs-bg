@@ -1,1 +1,0 @@
-../3d-cli/integrations/homeassistant/docs/3d-printing-product-vision-and-journey.md

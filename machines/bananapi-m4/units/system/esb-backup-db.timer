@@ -1,9 +1,0 @@
-# Managed by debian-tweaks (systemd-units): edit units/system/esb-backup-db.timer, not this file.
-[Unit]
-Description=ExpenseSyncBot database backup, daily 03:00
-
-[Timer]
-OnCalendar=*-*-* 03:00:00
-
-[Install]
-WantedBy=timers.target

@@ -1,0 +1,4 @@
+start scoped profile read-only usage
+{"provider": "openai-codex", "profile": "esb-352-review", "exit": 0, "result": {"generatedAt": 1796604337152, "reports": [], "accountsWithoutUsage": [], "disabledCredentials": [], "capacity": {}}}
+{"provider": "anthropic", "profile": "esb-352-review", "exit": 0, "result": {"generatedAt": 1796604337563, "reports": [], "accountsWithoutUsage": [], "disabledCredentials": [], "capacity": {}}}
+end no profile/config/account mutation or source dispatch requested
