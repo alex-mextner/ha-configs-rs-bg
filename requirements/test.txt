@@ -1,2 +1,0 @@
-# HGA source tests run against the submodule pin, not an unrelated HA release.
--r ../submodules/home-generative-agent/requirements/test.txt

@@ -1,2 +1,0 @@
-# Native host client used only for guarded Home Assistant service calls.
-websocket-client==1.8.0

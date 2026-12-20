@@ -1,0 +1,6 @@
+{
+  "both_callbacks_accepted": true,
+  "migration_callback_preserved": true,
+  "new_picture_callback_distinct": true,
+  "native_rpc_calls": 0
+}

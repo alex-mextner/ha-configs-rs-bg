@@ -1,0 +1,5 @@
+{
+  "own_rpc_identical_to_review_source": true,
+  "installed_constructor_and_readiness_handlers_preserved": true,
+  "native_rpc_calls": 0
+}

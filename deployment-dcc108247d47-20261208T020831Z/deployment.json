@@ -1,0 +1,178 @@
+{
+  "head": "dcc108247d4762b1a760ce0a9791478f61c48c54",
+  "base": "f60fdde9c25a59c39dbad6b8d0ddcd893812e66c",
+  "installed": false,
+  "entries": [
+    {
+      "path": "/home/ultra/homeassistant/packages/host_actions.yaml",
+      "source": "packages/host_actions.yaml",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-00",
+      "before": "58f133fa691c0214f901690650f02bdf94932f13cbd7e6f2253440a2407e4e6b",
+      "after": "4b99ab35e40959598def5ac180712db65f126e5e5e5a0981c192c96c1e2bd1ae",
+      "source_after": "4b99ab35e40959598def5ac180712db65f126e5e5e5a0981c192c96c1e2bd1ae",
+      "mode": 384
+    },
+    {
+      "path": "/home/ultra/homeassistant/packages/projector_photo_gallery.yaml",
+      "source": "packages/projector_photo_gallery.yaml",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-01",
+      "before": null,
+      "after": "fbd5822c87c5e07ae771cf59b0f1988f90abb3f153e59a6fd7b6c24aeddc0f25",
+      "source_after": "fbd5822c87c5e07ae771cf59b0f1988f90abb3f153e59a6fd7b6c24aeddc0f25",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/packages/transmission.yaml",
+      "source": "packages/transmission.yaml",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-02",
+      "before": "cfb054ed4a7c2818ccc92fb2fc195555f9e8da49a2c8c0cf699ab03550025fdb",
+      "after": "2e4f7eaacb7d4eb96b9569a4181298cb3fcb7761f24ce8accb2292c0a9d1c790",
+      "source_after": "2e4f7eaacb7d4eb96b9569a4181298cb3fcb7761f24ce8accb2292c0a9d1c790",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/packages/universal_remote.yaml",
+      "source": "packages/universal_remote.yaml",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-03",
+      "before": "f0a39a2fa2332c11a992d2f9efaf182a0ff8b3ee2ec52d2c8d7fbda8305adfda",
+      "after": "21efaab6f9fa46f6de4948a29d891d8aa827d589c84ea4744f38b1208260ad02",
+      "source_after": "21efaab6f9fa46f6de4948a29d891d8aa827d589c84ea4744f38b1208260ad02",
+      "mode": 384
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts.yaml",
+      "source": "scripts.yaml",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-04",
+      "before": "543280b9594a5a30bfcea873e3b161cc28d864ab29708ad6dd720094a62e242c",
+      "after": "925a58531a0c611216c3072fed6591498957d53365c96fed2a684a79a26b8cac",
+      "source_after": "c602b6185094f4ed81b9ee0fc5ca2945602f89950cf4a82ea81bc216a765b410",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts/host/ha-host-actions.py",
+      "source": "scripts/host/ha-host-actions.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-05",
+      "before": "68c21aaf30d710600ea9cd9088bbb0f5511f2be5a647f5ac297e52b2ca566279",
+      "after": "4554008ae8031f0ebed411a2cad564c656b6a940c09bc9235e2d79246a353464",
+      "source_after": "4554008ae8031f0ebed411a2cad564c656b6a940c09bc9235e2d79246a353464",
+      "mode": 448
+    },
+    {
+      "path": "/home/ultra/.local/bin/ha-host-actions.py",
+      "source": "scripts/host/ha-host-actions.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-06",
+      "before": "f223f3a9ede75bc6f2f0cd91463dcb8df589d60692134fcb91bd88359ee77709",
+      "after": "d7ac1a1f21493e8918c377ccae7b9f9701970579f0969364fa20ecd3ea23a652",
+      "source_after": "4554008ae8031f0ebed411a2cad564c656b6a940c09bc9235e2d79246a353464",
+      "mode": 493
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts/host/ha_host_photo_gallery.py",
+      "source": "scripts/host/ha_host_photo_gallery.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-07",
+      "before": null,
+      "after": "437a5af880ada7e70ef0f7fe4941fa7e289ef8398567a276dea42184c51a7dc8",
+      "source_after": "437a5af880ada7e70ef0f7fe4941fa7e289ef8398567a276dea42184c51a7dc8",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/.local/bin/ha_host_photo_gallery.py",
+      "source": "scripts/host/ha_host_photo_gallery.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-08",
+      "before": null,
+      "after": "437a5af880ada7e70ef0f7fe4941fa7e289ef8398567a276dea42184c51a7dc8",
+      "source_after": "437a5af880ada7e70ef0f7fe4941fa7e289ef8398567a276dea42184c51a7dc8",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts/host/ha_host_native_video.py",
+      "source": "scripts/host/ha_host_native_video.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-09",
+      "before": null,
+      "after": "cec83b7d574bd32613eb7e820efa7afe5ae98f95ca4db1eca3a16baecd9134aa",
+      "source_after": "cec83b7d574bd32613eb7e820efa7afe5ae98f95ca4db1eca3a16baecd9134aa",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/.local/bin/ha_host_native_video.py",
+      "source": "scripts/host/ha_host_native_video.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-10",
+      "before": null,
+      "after": "cec83b7d574bd32613eb7e820efa7afe5ae98f95ca4db1eca3a16baecd9134aa",
+      "source_after": "cec83b7d574bd32613eb7e820efa7afe5ae98f95ca4db1eca3a16baecd9134aa",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts/host/ha_host_media_intent.py",
+      "source": "scripts/host/ha_host_media_intent.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-11",
+      "before": "9b83de0f65e3000fec83a8532672dadcbc8e72f6ac44401eb639e0cb38eaff88",
+      "after": "97c16a9345b56af0caa6852b53d6210100565277ec764febf29dff777e824680",
+      "source_after": "97c16a9345b56af0caa6852b53d6210100565277ec764febf29dff777e824680",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/.local/bin/ha_host_media_intent.py",
+      "source": "scripts/host/ha_host_media_intent.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-12",
+      "before": "9b83de0f65e3000fec83a8532672dadcbc8e72f6ac44401eb639e0cb38eaff88",
+      "after": "97c16a9345b56af0caa6852b53d6210100565277ec764febf29dff777e824680",
+      "source_after": "97c16a9345b56af0caa6852b53d6210100565277ec764febf29dff777e824680",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts/host/ha_host_airplay_intent.py",
+      "source": "scripts/host/ha_host_airplay_intent.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-13",
+      "before": "0968e07239a5439386cfaa944fe5db0ceff1b8e48318ea92f1285501bb066799",
+      "after": "e6267504576fea4a813c796c1730beca704b152041244bca8063a0aa886cabdd",
+      "source_after": "e6267504576fea4a813c796c1730beca704b152041244bca8063a0aa886cabdd",
+      "mode": 384
+    },
+    {
+      "path": "/home/ultra/.local/bin/ha_host_airplay_intent.py",
+      "source": "scripts/host/ha_host_airplay_intent.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-14",
+      "before": "0968e07239a5439386cfaa944fe5db0ceff1b8e48318ea92f1285501bb066799",
+      "after": "e6267504576fea4a813c796c1730beca704b152041244bca8063a0aa886cabdd",
+      "source_after": "e6267504576fea4a813c796c1730beca704b152041244bca8063a0aa886cabdd",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts/host/ha_kodi_fireplace.py",
+      "source": "scripts/host/ha_kodi_fireplace.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-15",
+      "before": "39e0a4b12dedf32efb946627673d89a962020546617b89ae5e8a76af0047fbd4",
+      "after": "77045624eb344999ec02b10ab1569c5033355dd07488fb44f52c262d5e540447",
+      "source_after": "77045624eb344999ec02b10ab1569c5033355dd07488fb44f52c262d5e540447",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/.local/bin/ha_kodi_fireplace.py",
+      "source": "scripts/host/ha_kodi_fireplace.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-16",
+      "before": "95d12c93ee6c5cb87d01ea780369dd223950bec0da9cd703d5c398326b0bb551",
+      "after": "569465787ac0d3f9e7cd367c9d699c9d33a4c18eb69bead06168f39624acd170",
+      "source_after": "77045624eb344999ec02b10ab1569c5033355dd07488fb44f52c262d5e540447",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/homeassistant/scripts/host/ha_youtube_cast_bridge.py",
+      "source": "scripts/host/ha_youtube_cast_bridge.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-17",
+      "before": "f1f3b01161b3f16dc9ed79075055e6553fa942ff6186f7bceb1ad6a898fd7ace",
+      "after": "4afdefb090160434697dd14b5ee668f25c88c27bbebdc717cbe2b512ec09240a",
+      "source_after": "4afdefb090160434697dd14b5ee668f25c88c27bbebdc717cbe2b512ec09240a",
+      "mode": 420
+    },
+    {
+      "path": "/home/ultra/.local/bin/ha_youtube_cast_bridge.py",
+      "source": "scripts/host/ha_youtube_cast_bridge.py",
+      "candidate": "/home/ultra/.local/state/projector-gallery-20261207/deploy/dcc108247d47-20261208T020831Z-final/candidate-18",
+      "before": "f1f3b01161b3f16dc9ed79075055e6553fa942ff6186f7bceb1ad6a898fd7ace",
+      "after": "4afdefb090160434697dd14b5ee668f25c88c27bbebdc717cbe2b512ec09240a",
+      "source_after": "4afdefb090160434697dd14b5ee668f25c88c27bbebdc717cbe2b512ec09240a",
+      "mode": 420
+    }
+  ]
+}

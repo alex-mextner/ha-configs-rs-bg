@@ -1,8 +1,0 @@
-title: Уборка
-views:
-  - title: Уборка
-    path: cleaning
-    icon: mdi:robot-vacuum
-    cards:
-      - type: custom:vacuum-control-card
-        entity: sensor.vacuum_voice

@@ -1,4 +1,0 @@
-# The backend address and token are per host: chatgpt_native.local.json beside secrets.yaml
-# (see docs/physical-ubuntu-desktop.md). No secret lookup here: a key missing on one host
-# would stop the whole Home Assistant configuration load instead of just this panel.
-chatgpt_native: {}

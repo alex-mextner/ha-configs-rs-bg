@@ -1,4 +1,0 @@
-description = "this board as a node of the home LAN's DHCP/DNS service: Kea + keepalived + dnsmasq DNS from machines/home-lan/lan.toml; DHCP stays off until `home-lan enable`"
-# After packages (apt works) and before systemd-units; the units it installs are its own.
-order = 66
-requires = ["packages"]

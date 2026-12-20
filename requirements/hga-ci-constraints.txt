@@ -1,4 +1,0 @@
-# Keep the recorded HGA test environment compatible with its message fixtures.
-# LangChain Core 1.9 auto-generates message IDs and breaks those legacy fixtures.
-# Compatibility repair: https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/239
-langchain-core==1.8.5
