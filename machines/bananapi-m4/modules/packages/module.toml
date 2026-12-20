@@ -1,3 +1,0 @@
-description = "apt packages that must be installed (and ones that must be absent)"
-order = 30
-requires = ["apt-sources"]

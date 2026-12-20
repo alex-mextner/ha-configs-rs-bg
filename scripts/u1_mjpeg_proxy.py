@@ -1,1 +1,0 @@
-../3d-cli/integrations/homeassistant/scripts/u1_mjpeg_proxy.py
