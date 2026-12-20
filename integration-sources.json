@@ -107,5 +107,10 @@
     "submodule": "submodules/ha_creality_ws",
     "repository": "3dg1luk43/ha_creality_ws",
     "branch": "main"
+  },
+  "adaptive_plant": {
+    "submodule": "submodules/adaptive-plant",
+    "repository": "Big-Xan/adaptive_plant",
+    "branch": "main"
   }
 }
