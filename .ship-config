@@ -1,3 +1,0 @@
-# The unchanged maintained target and the fireplace suites run in native CI.
-# Local shipping verifies both exact-HEAD receipts on a clean tree; no household tests.
-SHIP_LOCAL_TEST_CMD=python3 scripts/ci/wait_ha_regressions.py
