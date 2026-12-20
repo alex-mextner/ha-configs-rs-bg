@@ -12,19 +12,57 @@ import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from xml.parsers import expat
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 JsonObject = dict[str, Any]
-PROVIDERS = ("tmdb", "tvdb", "imdb")
+PROVIDERS = ("tmdb", "tvdb", "imdb", "web")
 
 MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_METAINFO_DEPTH = 40
 MAX_NFO_DEPTH = 32
 SHA256_HEX_LENGTH = 64
 MAX_COMPONENT_BYTES = 255
+MAX_PUBLIC_URL_LENGTH = 2048
+
+
+def safe_source_url(value: Any) -> str:
+    """Retain public topic IDs, never tracker passkeys, userinfo or fragments."""
+    if not isinstance(value, str) or len(value) > MAX_PUBLIC_URL_LENGTH:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+            return ""
+        query = urlencode(
+            [
+                (key, val)
+                for key, val in parse_qsl(parsed.query)
+                if key in {"t", "id", "page"} and val.isdigit()
+            ]
+        )
+        return urlunsplit((parsed.scheme, parsed.hostname, parsed.path, query, ""))
+    except ValueError:
+        return ""
+
+
+def annotate_download_sources(
+    sources: JsonObject, download_source: JsonObject | None
+) -> None:
+    """Attach bounded web provenance to verified local files before ingestion."""
+    if download_source is None:
+        return
+    for source in sources.values():
+        source.update(
+            {
+                "source_name": str(download_source.get("extractor") or "Онлайн-видео")[:80],
+                "source_url": safe_source_url(download_source.get("url")),
+                "title": str(download_source.get("title") or "")[:300],
+            }
+        )
 
 
 def read_json_response(response: Any) -> Any:
@@ -1274,3 +1312,27 @@ def native_retired_history_match(
         )
         for plan in pending.get("plans", {}).values()
     )
+
+
+def metainfo_preview(data: bytes) -> dict[str, Any]:
+    """Validate original torrent bytes and return a safe native-add preview."""
+    reader = _MetainfoReader(data)
+    if (
+        not data.startswith(b"d")
+        or reader.parse(0)[0] != len(data)
+        or reader.info is None
+    ):
+        message = "invalid_torrent_file"
+        raise ValueError(message)
+    info = _MetainfoReader(reader.info)
+    cursor, name = 1, b""
+    while info.data[cursor : cursor + 1] != b"e":
+        cursor, key = info.parse(cursor, 1)
+        cursor, value = info.parse(cursor, 1)
+        if key in {b"name", b"name.utf-8"} and isinstance(value, bytes):
+            name = value
+    digest = hashlib.sha1(reader.info, usedforsecurity=False).hexdigest()
+    title = re.sub(r"[\\x00-\\x1f\\x7f]", "", name.decode("utf-8", errors="replace"))[
+        :300
+    ]
+    return {"infohash": digest, "title": title or digest}
