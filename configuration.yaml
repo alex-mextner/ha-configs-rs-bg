@@ -170,6 +170,7 @@ yandex_station:
   # (verified 2026-09-26).
 
 rutracker_transmission:
+  piratebay_enabled: true
   host_login_url: !secret rutracker_browser_login_url
   host_actions_token: !secret host_actions_token
   media_bridge_url: http://172.20.0.1:8787
@@ -195,7 +196,9 @@ lovelace:
       type: module
     - url: /local/community/transmission-card/transmission-card.js?v=20260619
       type: js
-    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20261114a
+    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20261119a
+      type: module
+    - url: /local/community/media-search-card/media-search-card.js?v=20261119a
       type: module
   dashboards:
     3d-printers:

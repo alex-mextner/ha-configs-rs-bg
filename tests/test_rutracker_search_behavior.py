@@ -149,6 +149,8 @@ def load_subject() -> Any:
     sys.modules[spec.name] = subject
     sys.modules.pop("rutracker_behavior_subject.transmission_snapshot", None)
     sys.modules.pop("rutracker_behavior_subject.authentication", None)
+    sys.modules.pop("rutracker_behavior_subject.unified_input", None)
+    sys.modules.pop("rutracker_behavior_subject.piratebay", None)
     with (
         patch.dict(sys.modules, modules),
         patch.object(sys, "dont_write_bytecode", new=True),

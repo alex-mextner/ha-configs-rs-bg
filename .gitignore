@@ -33,6 +33,11 @@ visualize_graph.py
 image/
 tts/
 www/*
+!www/community/
+www/community/*
+!www/community/media-search-card/
+www/community/media-search-card/*
+!www/community/media-search-card/media-search-card.js
 !www/wakeword/
 www/wakeword/*
 !www/wakeword/wakeword-collection-card.js

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 JsonObject = dict[str, Any]
-PROVIDERS = ("tmdb", "tvdb", "imdb")
+PROVIDERS = ("tmdb", "tvdb", "imdb", "web")
 
 
 _parsing_spec = importlib.util.spec_from_file_location(
