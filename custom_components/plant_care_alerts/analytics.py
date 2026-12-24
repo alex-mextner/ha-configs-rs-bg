@@ -105,15 +105,22 @@ def _retract_automatic(
         )
 
 
+# A watering at the dry threshold (~45%) can only lift the soil to ~85-90% of the span,
+# so a step of half the span missed it (2026-11-28: +46%). The largest healthy probe
+# step in two weeks of samples was 24% of the span.
+WATERING_STEP = 0.35
+WATERING_HOLD = 0.3
+
+
 def _watering_candidate(segment: list, calibration: list) -> bool:
     dry, wet = calibration
     span = wet - dry
     baseline = statistics.median(point[1] for point in segment[:BASELINE_SAMPLES])
     return (
         all(point[1] < wet for point in segment[:BASELINE_SAMPLES])
-        and segment[2][1] - baseline < span * 0.4
-        and segment[3][1] - baseline >= span * 0.5
-        and all(point[1] - baseline >= span * 0.4 for point in segment[4:])
+        and segment[2][1] - baseline < span * WATERING_STEP
+        and segment[3][1] - baseline >= span * WATERING_STEP
+        and all(point[1] - baseline >= span * WATERING_HOLD for point in segment[4:])
     )
 
 

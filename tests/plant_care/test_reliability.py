@@ -131,6 +131,22 @@ class ReliabilityTests(unittest.TestCase):
         result = analytics.analyze({}, points, points[-1][0], calibration=[67, 221])
         self.assertEqual(result.get("last_watering_at"), points[3][0])
 
+    def test_watering_from_mid_moisture_is_inferred(self) -> None:
+        # 2026-11-28 14:50 UTC, Strelitzia ADC (calibration 67/1298): 46% of the span from
+        # 42%; the soil cannot rise by half of the span from there, so it was missed.
+        values = [622, 625, 572, 644, 588, 1150, 1081, 1068, 1115, 1134]
+        points = [[START + i * 300, v] for i, v in enumerate(values)]
+        result = analytics.analyze({}, points, points[-1][0], calibration=[67, 1298])
+        self.assertEqual(result.get("last_watering_at"), points[5][0])
+        self.assertEqual(result.get("last_watering_source"), "auto")
+
+    def test_probe_noise_step_below_a_third_of_the_span_is_not_watering(self) -> None:
+        # The largest healthy step seen 2026-11-15..29 is 24% of the span.
+        values = [600, 590, 610, 905, 900, 910, 905]
+        points = [[START + i * 300, v] for i, v in enumerate(values)]
+        result = analytics.analyze({}, points, points[-1][0], calibration=[67, 1298])
+        self.assertIsNone(result.get("last_watering_at"))
+
     def test_recorder_bootstrap_ignores_outages_and_restored_equal_values(self) -> None:
         now = START + 5 * 86400
         previous = {
