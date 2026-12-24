@@ -55,7 +55,7 @@ class HaierProtocolTests(unittest.TestCase):
 
     def test_health_stays_disabled_for_all_supported_settings(self) -> None:
         self.assertEqual(protocol.PRESETS, ("none", "sleep", "boost"))
-        for mode in ("off", "auto", "cool", "heat", "dry", "fan_only"):
+        for mode in ("off", "cool", "heat", "dry", "fan_only"):
             for fan in ("auto", "low", "medium", "high"):
                 for preset in ("none", "sleep", "boost"):
                     for swing in ("off", "vertical"):
@@ -67,7 +67,7 @@ class HaierProtocolTests(unittest.TestCase):
                             self.assertEqual(state[-1], sum(state[:-1]) & 255)
 
     def test_each_valid_combination_has_full_state_and_checksum(self) -> None:
-        for mode in ("off", "auto", "cool", "heat", "dry", "fan_only"):
+        for mode in ("off", "cool", "heat", "dry", "fan_only"):
             for temperature in (16, 24, 30):
                 state = protocol.haier_state(mode, temperature, "auto", "off", "none")
                 self.assertEqual(len(state), 14)
@@ -76,6 +76,7 @@ class HaierProtocolTests(unittest.TestCase):
 
     def test_rejects_invalid_climate_inputs(self) -> None:
         for position, value in (
+            (0, "auto"),
             (0, "heat_cool"),
             (1, 15),
             (1, 31),

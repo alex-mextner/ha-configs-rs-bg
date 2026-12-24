@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import Event, HomeAssistant
     from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
     from .runtime import ApplianceRuntime
@@ -29,6 +29,8 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from .entity import EkfEntity
 from .protocol import FANS, MODES, PRESETS, SWINGS, haier_state
 
+_AUTOMATIC_HEAT_BELOW_CELSIUS = 24
+
 
 @dataclass(frozen=True)
 class ClimateSettings:
@@ -39,7 +41,7 @@ class ClimateSettings:
     fan: str = "auto"
     swing: str = "off"
     preset: str = "none"
-    last_mode: str = "cool"
+    last_mode: str = "auto"
 
 
 async def async_setup_entry(
@@ -145,10 +147,12 @@ class HaierClimate(EkfEntity, ClimateEntity, RestoreEntity):
         await super().async_added_to_hass()
         if (restored := await self.async_get_last_state()) is not None:
             attrs = restored.attributes
-            mode = restored.state if restored.state in ("off", *MODES) else "off"
-            last_mode = attrs.get("last_hvac_mode", mode if mode != "off" else "cool")
-            if last_mode not in MODES:
-                last_mode = "cool"
+            mode = (
+                restored.state if restored.state in ("off", "auto", *MODES) else "off"
+            )
+            last_mode = attrs.get("last_hvac_mode", mode if mode != "off" else "auto")
+            if last_mode not in ("auto", *MODES):
+                last_mode = "auto"
             candidate = ClimateSettings(
                 mode=mode,
                 temperature=attrs.get(
@@ -161,13 +165,19 @@ class HaierClimate(EkfEntity, ClimateEntity, RestoreEntity):
             )
             if candidate.preset == "comfort":
                 candidate = replace(candidate, preset="none")
-            if candidate.preset == "boost" and mode not in ("off", "cool", "heat"):
+            if candidate.preset == "boost" and mode not in (
+                "off",
+                "auto",
+                "cool",
+                "heat",
+            ):
                 candidate = replace(candidate, preset="none")
             try:
-                self._encode(candidate)
+                # Validate retained settings without encoding legacy hardware AUTO.
+                self._encode(replace(candidate, mode="off"))
             except (ValueError, TypeError):
                 candidate = ClimateSettings()
-            self._settings = candidate
+            self._settings = self._normalize_retained_auto(candidate)
         self.async_on_remove(
             async_track_state_change_event(
                 self.hass,
@@ -175,6 +185,64 @@ class HaierClimate(EkfEntity, ClimateEntity, RestoreEntity):
                 self._async_dependency_changed,
             )
         )
+
+        self.async_on_remove(
+            async_track_state_change_event(
+                self.hass,
+                ["weather.forecast_home_assistant"],
+                self._async_weather_changed,
+            )
+        )
+
+    def _normalize_retained_auto(self, candidate: ClimateSettings) -> ClimateSettings:
+        """Normalize pending legacy AUTO metadata without sending a command."""
+        if candidate.mode != "auto" and candidate.last_mode != "auto":
+            return candidate
+        try:
+            resolved = self._automatic_mode()
+        except ServiceValidationError:
+            # Weather may load later. Never manufacture cooling or send IR.
+            return candidate
+        return replace(
+            candidate,
+            # An active legacy AUTO remains assumed until an explicit command
+            # sends heat/cool; passive metadata is not device feedback.
+            last_mode=resolved
+            if candidate.last_mode == "auto"
+            else candidate.last_mode,
+        )
+
+    async def _async_weather_changed(self, _event: Event) -> None:
+        """Finish passive restoration once weather arrives, without any IR."""
+        async with self._state_lock:
+            candidate = self._normalize_retained_auto(self._settings)
+            if candidate != self._settings:
+                self._settings = candidate
+                self.async_write_ha_state()
+
+    def _automatic_mode(self) -> str:
+        """Use the same outdoor policy as the first-floor remote power button."""
+        weather = self.hass.states.get("weather.forecast_home_assistant")
+        error_message = (
+            "Automatic mode requires a valid outdoor temperature in Celsius; "
+            "select heat or cool explicitly while weather is unavailable"
+        )
+        if (
+            weather is None
+            or weather.state in ("unknown", "unavailable")
+            or weather.attributes.get("temperature_unit") != UnitOfTemperature.CELSIUS
+        ):
+            raise ServiceValidationError(error_message)
+        temperature = weather.attributes.get("temperature")
+        if isinstance(temperature, bool):
+            raise ServiceValidationError(error_message)
+        try:
+            outdoor = float(temperature)
+        except (ValueError, TypeError) as err:
+            raise ServiceValidationError(error_message) from err
+        if not math.isfinite(outdoor):
+            raise ServiceValidationError(error_message)
+        return "heat" if outdoor < _AUTOMATIC_HEAT_BELOW_CELSIUS else "cool"
 
     @staticmethod
     def _encode(settings: ClimateSettings) -> bytes:
@@ -193,6 +261,8 @@ class HaierClimate(EkfEntity, ClimateEntity, RestoreEntity):
             if restore_mode:
                 changes["mode"] = self._settings.last_mode
             candidate = replace(self._settings, **changes)
+            if candidate.mode == "auto":
+                candidate = replace(candidate, mode=self._automatic_mode())
             if candidate.preset == "boost" and candidate.mode not in (
                 "off",
                 "cool",

@@ -12,7 +12,9 @@ import math
 import struct
 from types import MappingProxyType
 
-MODES = MappingProxyType({"auto": 0, "cool": 1, "dry": 2, "heat": 4, "fan_only": 6})
+# HVAC AUTO is resolved by the first-floor climate policy before this boundary.
+# Fan AUTO remains a supported fan-speed setting.
+MODES = MappingProxyType({"cool": 1, "dry": 2, "heat": 4, "fan_only": 6})
 FANS = MappingProxyType({"auto": 5, "low": 3, "medium": 2, "high": 1})
 SWINGS = ("off", "vertical")
 PRESETS = ("none", "sleep", "boost")

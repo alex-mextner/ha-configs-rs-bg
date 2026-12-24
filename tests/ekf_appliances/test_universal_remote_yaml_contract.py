@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from jinja2 import Environment
 
 PACKAGE = Path(__file__).resolve().parents[2] / "packages/universal_remote.yaml"
 
@@ -31,6 +32,52 @@ class UniversalRemoteYamlContractTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.doc = yaml.safe_load(PACKAGE.read_text())
+
+    def test_ac_memory_restores_real_mode_without_default_cooling_or_ir(self) -> None:
+        helper = self.doc["input_text"]["ac_last_mode"]
+        self.assertNotIn("initial", helper)
+        self.assertEqual(helper["name"], "AC retained power-on mode")
+        automation = next(
+            a for a in self.doc["automation"] if a["id"] == "ac_remember_last_mode"
+        )
+        self.assertIn(
+            {"platform": "homeassistant", "event": "start"}, automation["trigger"]
+        )
+        actions = [
+            step["action"]
+            for step in steps(automation["action"])
+            if isinstance(step.get("action"), str)
+        ]
+        self.assertEqual(actions, ["input_text.set_value"])
+        for active, retained, expected in [
+            ("heat", "cool", "heat"),
+            ("off", "heat", "heat"),
+            ("auto", "heat", "heat"),
+            ("auto", "auto", None),
+            ("off", "auto", None),
+            ("unavailable", "heat", None),
+        ]:
+            with self.subTest(active=active, retained=retained):
+                env = Environment(autoescape=True)
+                env.globals.update(
+                    states=lambda entity, mode=active: (
+                        mode if entity == "climate.kondei_1" else "cool"
+                    ),
+                    state_attr=lambda _entity, _attr, mode=retained: mode,
+                )
+                mode = (
+                    env.from_string(automation["variables"]["remembered_mode"])
+                    .render()
+                    .strip()
+                )
+                allowed = (
+                    env.from_string(automation["condition"][0]["value_template"])
+                    .render(remembered_mode=mode)
+                    .strip()
+                )
+                self.assertEqual(allowed, str(expected is not None))
+                if expected is not None:
+                    self.assertEqual(mode, expected)
 
     def test_mode_wrappers_return_the_canonical_service_response(self) -> None:
         for script, service in [

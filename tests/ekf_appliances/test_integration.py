@@ -470,6 +470,153 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.climate.hvac_mode, "heat")
         self.assertEqual(len(self.commands), 1)
 
+    async def test_auto_hvac_resolves_to_explicit_mode_and_keeps_target(self) -> None:
+        await self.attach(self.climate, "climate.ekf_haier")
+        for outdoor, expected, wire_mode in [(-0.4, "heat", 4), (24, "cool", 1)]:
+            with self.subTest(outdoor=outdoor):
+                self.hass.states.async_set(
+                    "weather.forecast_home_assistant",
+                    "cloudy",
+                    {"temperature": outdoor, "temperature_unit": "°C"},
+                )
+                with patch.object(
+                    self.runtime, "async_send_haier", AsyncMock()
+                ) as send:
+                    await self.climate.async_set_temperature(
+                        temperature=30, hvac_mode="auto"
+                    )
+                self.assertEqual(self.climate.hvac_mode, expected)
+                self.assertEqual(self.climate.target_temperature, 30)
+                self.assertEqual(self.climate.fan_mode, "auto")
+                self.assertEqual(
+                    self.climate.extra_state_attributes["last_hvac_mode"], expected
+                )
+                raw = send.call_args.args[0]
+                self.assertEqual(raw[7] >> 5, wire_mode)
+                self.assertEqual(raw[1] >> 4, 14)
+                self.assertEqual(raw[5] >> 5, 5)
+
+    async def test_auto_hvac_rejects_unknown_weather_without_any_ir(self) -> None:
+        await self.attach(self.climate, "climate.ekf_haier")
+        invalid = [
+            None,
+            ("unknown", -2, "°C"),
+            ("unavailable", -2, "°C"),
+            ("sunny", None, "°C"),
+            ("sunny", float("nan"), "°C"),
+            ("sunny", float("inf"), "°C"),
+            ("sunny", True, "°C"),
+            ("sunny", 80, "°F"),
+        ]
+        for weather in invalid:
+            with self.subTest(weather=weather):
+                if weather is None:
+                    self.hass.states.async_remove("weather.forecast_home_assistant")
+                else:
+                    state, temperature, unit = weather
+                    self.hass.states.async_set(
+                        "weather.forecast_home_assistant",
+                        state,
+                        {"temperature": temperature, "temperature_unit": unit},
+                    )
+                with self.assertRaisesRegex(ServiceValidationError, "outdoor"):
+                    await self.climate.async_set_hvac_mode("auto")
+                self.assertEqual(self.climate.hvac_mode, "off")
+                self.assertEqual(self.commands, [])
+
+    async def test_legacy_auto_restore_normalizes_without_transmitting(self) -> None:
+        self.hass.states.async_set(
+            "weather.forecast_home_assistant",
+            "cloudy",
+            {"temperature": -0.4, "temperature_unit": "°C"},
+        )
+        await self.attach(
+            self.climate,
+            "climate.ekf_haier",
+            State("climate.old", "off", {"temperature": 30, "last_hvac_mode": "auto"}),
+        )
+        self.assertEqual(self.climate.hvac_mode, "off")
+        self.assertEqual(self.climate.target_temperature, 30)
+        self.assertEqual(self.climate.extra_state_attributes["last_hvac_mode"], "heat")
+        self.assertEqual(self.commands, [])
+        with patch.object(self.runtime, "async_send_haier", AsyncMock()) as send:
+            await self.climate.async_turn_on()
+        self.assertEqual(self.climate.hvac_mode, "heat")
+        self.assertEqual(send.call_args.args[0][7] >> 5, 4)
+        self.assertEqual(send.call_args.args[0][1] >> 4, 14)
+
+    async def test_legacy_active_auto_restores_without_transmitting(self) -> None:
+        self.hass.states.async_set(
+            "weather.forecast_home_assistant",
+            "cloudy",
+            {"temperature": -0.4, "temperature_unit": "°C"},
+        )
+        await self.attach(
+            self.climate,
+            "climate.ekf_haier",
+            State("climate.old", "auto", {"temperature": 30, "last_hvac_mode": "auto"}),
+        )
+        self.assertEqual(self.climate.hvac_mode, "auto")
+        self.assertEqual(self.climate.target_temperature, 30)
+        self.assertEqual(self.climate.extra_state_attributes["last_hvac_mode"], "heat")
+        self.assertEqual(self.commands, [])
+        with patch.object(self.runtime, "async_send_haier", AsyncMock()) as send:
+            await self.climate.async_set_hvac_mode("auto")
+        self.assertEqual(self.climate.hvac_mode, "heat")
+        self.assertEqual(send.call_args.args[0][7] >> 5, 4)
+
+    async def test_turn_on_without_saved_mode_never_defaults_to_cooling(self) -> None:
+        await self.attach(self.climate, "climate.ekf_haier")
+        with self.assertRaisesRegex(ServiceValidationError, "outdoor"):
+            await self.climate.async_turn_on()
+        self.assertEqual(self.climate.hvac_mode, "off")
+        self.assertEqual(self.commands, [])
+
+    async def test_legacy_auto_waits_for_weather_without_defaulting_or_sending(
+        self,
+    ) -> None:
+        await self.attach(
+            self.climate,
+            "climate.ekf_haier",
+            State("climate.old", "off", {"temperature": 30, "last_hvac_mode": "auto"}),
+        )
+        self.assertEqual(self.climate.target_temperature, 30)
+        self.assertEqual(self.commands, [])
+        with self.assertRaisesRegex(ServiceValidationError, "outdoor"):
+            await self.climate.async_turn_on()
+        self.hass.states.async_set(
+            "weather.forecast_home_assistant",
+            "cloudy",
+            {"temperature": -0.4, "temperature_unit": "°C"},
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.climate.hvac_mode, "off")
+        self.assertEqual(self.climate.extra_state_attributes["last_hvac_mode"], "heat")
+        with patch.object(self.runtime, "async_send_haier", AsyncMock()) as send:
+            await self.climate.async_turn_on()
+        self.assertEqual(self.climate.hvac_mode, "heat")
+        self.assertEqual(send.call_args.args[0][7] >> 5, 4)
+
+    async def test_legacy_active_auto_delayed_weather_changes_only_retained_mode(
+        self,
+    ) -> None:
+        await self.attach(
+            self.climate,
+            "climate.ekf_haier",
+            State("climate.old", "auto", {"temperature": 30, "last_hvac_mode": "auto"}),
+        )
+        self.hass.states.async_set(
+            "weather.forecast_home_assistant",
+            "cloudy",
+            {"temperature": -0.4, "temperature_unit": "°C"},
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.climate.hvac_mode, "auto")
+        self.assertEqual(self.climate.target_temperature, 30)
+        self.assertEqual(self.climate.extra_state_attributes["last_hvac_mode"], "heat")
+        self.assertEqual(self.commands, [])
+
     async def test_concurrent_climate_changes_do_not_lose_settings(self) -> None:
         await self.attach(self.climate, "climate.ekf_haier")
         await self.climate.async_set_hvac_mode("cool")
@@ -537,11 +684,18 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_remote_blocks_send_and_exposes_availability(
         self,
     ) -> None:
+        self.hass.states.async_set(
+            "weather.forecast_home_assistant",
+            "cloudy",
+            {"temperature": -0.4, "temperature_unit": "°C"},
+        )
         await self.attach(self.climate, "climate.ekf_haier")
         self.hass.states.async_set("remote.ekf_connect_ir", "unavailable")
         await self.hass.async_block_till_done()
         self.assertFalse(self.climate.available)
-        with self.assertRaises(HomeAssistantError):
+        with self.assertRaisesRegex(
+            HomeAssistantError, r"IR transmitter .* is unavailable"
+        ):
             await self.climate.async_turn_on()
         self.assertEqual(self.commands, [])
 

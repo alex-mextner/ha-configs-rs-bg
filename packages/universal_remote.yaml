@@ -38,10 +38,9 @@ input_text:
     initial: "0"
     icon: mdi:gesture-double-tap
   ac_last_mode:
-    # Kept for external references; Amazon uses the outdoor temperature.
-    name: AC last used mode
+    # Retained selection for the next power-on; not proof of a transmitted mode.
+    name: AC retained power-on mode
     max: 10
-    initial: cool
     icon: mdi:air-conditioner
 input_boolean:
   universal_remote_native_target:
@@ -1330,17 +1329,21 @@ automation:
     trigger:
       - platform: state
         entity_id: climate.kondei_1
+      - platform: homeassistant
+        event: start
+    variables:
+      remembered_mode: >-
+        {% set mode = states('climate.kondei_1') %}
+        {{ state_attr('climate.kondei_1', 'last_hvac_mode') if mode in ['off', 'auto'] else mode }}
     condition:
       - condition: template
         value_template: >-
-          {% set mode = trigger.to_state.state if trigger.to_state is not none else none %}
-          {{ mode not in ['off', 'unknown', 'unavailable', none] and
-             not (now().month in [5, 6, 7, 8, 9] and mode == 'heat') and
-             mode != states('input_text.ac_last_mode') }}
+          {{ remembered_mode in ['cool', 'heat', 'dry', 'fan_only'] and
+             remembered_mode != states('input_text.ac_last_mode') }}
     action:
       - action: input_text.set_value
         target: { entity_id: input_text.ac_last_mode }
-        data: { value: "{{ trigger.to_state.state }}" }
+        data: { value: "{{ remembered_mode }}" }
 
   # ===== Disney: open Kodi (short) / play next episode (hold) =====
   - alias: Universal Remote Disney
