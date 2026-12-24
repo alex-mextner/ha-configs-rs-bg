@@ -187,10 +187,7 @@ class SubscriptionContract(unittest.TestCase):
             return {
                 "kind": "youtube#videoListResponse",
                 "items": [{"id": "legacy-feed"}]
-                if api_available
-                or not logged_in
-                or filtered
-                or feed_type in {"shorts", "live"}
+                if api_available or not logged_in or filtered
                 else [],
             }
 
@@ -279,11 +276,11 @@ class SubscriptionContract(unittest.TestCase):
         self.assertFalse(calls)
         self.assertEqual(len(legacy), 1)
 
-    def test_specialized_filters_keep_original_route(self) -> None:
+    def test_channel_filtered_feeds_keep_original_route(self) -> None:
         for kwargs in (
             {"filtered": True},
-            {"feed_type": "shorts"},
-            {"feed_type": "live"},
+            {"filtered": True, "feed_type": "shorts"},
+            {"filtered": True, "feed_type": "live"},
         ):
             with self.subTest(kwargs=kwargs):
                 result, calls, legacy = self.route({}, **kwargs)
@@ -376,6 +373,15 @@ class SubscriptionContract(unittest.TestCase):
                 }
             }
         }
+        reel = fixture.tile("recommendation-reel", ["UCfixture"])
+        reel["tileRenderer"]["onSelectCommand"] = {
+            "reelWatchEndpoint": {"videoId": "recommendation-reel"}
+        }
+        payload["contents"]["tvBrowseRenderer"]["content"]["tvSurfaceContentRenderer"][
+            "content"
+        ]["sectionListRenderer"]["contents"][0]["shelfRenderer"]["content"][
+            "horizontalListRenderer"
+        ]["items"].append(reel)
         result, calls, legacy = self.route(payload, recommendations=True)
         self.assertEqual([item["id"] for item in result], ["recommendation"])
         self.assertFalse(legacy)

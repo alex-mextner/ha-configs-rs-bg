@@ -1,5 +1,5 @@
 # Copyright (C) 2026 alex-mextner
-"""Build the pinned official YouTube playback and personal-section repairs in CI."""
+"""Build pinned official YouTube playback, personal and specialized repairs in CI."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import runpy
 import sys
 import tempfile
 import time
@@ -17,6 +18,17 @@ import zlib
 from copy import copy
 from datetime import UTC, datetime
 from pathlib import Path
+
+SPECIALIZED = runpy.run_path(
+    str(Path(__file__).with_name("youtube_official_specialized_patches.py"))
+)
+SEARCH = runpy.run_path(
+    str(Path(__file__).with_name("youtube_official_search_patches.py"))
+)
+DATA_TARGET = SPECIALIZED["DATA_TARGET"]
+PROVIDER_TARGET = SEARCH["PROVIDER_TARGET"]
+UTILS_TARGET = SPECIALIZED["UTILS_TARGET"]
+repaired_utils_source = SPECIALIZED["repaired_utils_source"]
 
 UPSTREAM_URL = (
     "https://github.com/anxdpanic/plugin.video.youtube/releases/download/"
@@ -61,12 +73,15 @@ SPECIALS_BEFORE_SHA256 = (
     "b98a3622b79c469918c18d249e0c51842b07913389cf5f790991c29749569e56"
 )
 SPECIALS_AFTER_SHA256 = (
-    "b8b33d00a0b38c4590fd54c5d33cbec04b237bebe778a756a7d0a39cf79e94f4"
+    "822d9db3eaf8e3327609fa5892014bc9b12db037b2fa35cbe6f8dc46fbe4dd8b"
 )
 SPECIALS_NOTICE = (
-    "    Local modifications 2026-11-29: read authenticated TV subscriptions\n"
-    "    without a personal Data API key; retain normal folders and continuation,\n"
-    "    and prefer the selected secondary-navigation tab.\n"
+    "    Local modifications 2026-11-29: read authenticated TV subscrip"
+    "tions\n"
+    "    without a personal Data API key; retain folders and selected t"
+    "abs.\n"
+    "    Preserve typed Shorts/live items and explicit server continuat"
+    "ion.\n"
 )
 SPECIALS_PATCHES = (
     (
@@ -302,7 +317,7 @@ SPECIALS_PATCHES = (
         ),
     ),
     (NOTICE_ANCHOR, NOTICE_ANCHOR + "\n" + SPECIALS_NOTICE),
-)
+) + SPECIALIZED["SPECIALS_PATCHES"]
 
 
 PLAYER_TARGET = (
@@ -338,12 +353,15 @@ RESOURCE_BEFORE_SHA256 = (
     "e8c2bd0c5e573f35c24db5f3a022d5c232302fcf6e1ce12c6fd62bf334b04e90"
 )
 RESOURCE_AFTER_SHA256 = (
-    "0adee28678f0911cd09581bdb0815fdafb5bcb4841dc8bd3c43869fe8b3f33da"
+    "0d1f74cdfd7ed4e4d39aa782e7cb3ac7325ef51365fca17ed0088e674bbb922d"
 )
 RESOURCE_NOTICE = (
-    "    Local modifications 2026-11-29: preserve existing authenticated virtual\n"
-    "    playlist routing and browse the signed-in playlist library without a\n"
-    "    personal Data API key. Existing account credentials are unchanged.\n"
+    "    Local modifications 2026-11-29: preserve authenticated virtual"
+    " lists\n"
+    "    and browse the signed-in library without a personal Data API k"
+    "ey.\n"
+    "    Merge fresh partial metadata without downgrading complete cach"
+    "e rows.\n"
 )
 RESOURCE_PATCHES = (
     (
@@ -413,7 +431,7 @@ RESOURCE_PATCHES = (
         ),
     ),
     (NOTICE_ANCHOR, NOTICE_ANCHOR + "\n" + RESOURCE_NOTICE),
-)
+) + SPECIALIZED["RESOURCE_PATCHES"]
 
 
 BEFORE_MEMBER_SHA256S = {
@@ -421,12 +439,18 @@ BEFORE_MEMBER_SHA256S = {
     PLAYER_TARGET: PLAYER_BEFORE_SHA256,
     SPECIALS_TARGET: SPECIALS_BEFORE_SHA256,
     RESOURCE_TARGET: RESOURCE_BEFORE_SHA256,
+    DATA_TARGET: SPECIALIZED["DATA_BEFORE_SHA256"],
+    PROVIDER_TARGET: SEARCH["PROVIDER_BEFORE_SHA256"],
+    UTILS_TARGET: SPECIALIZED["UTILS_BEFORE_SHA256"],
 }
 AFTER_MEMBER_SHA256S = {
     TARGET: AFTER_SHA256,
     PLAYER_TARGET: PLAYER_AFTER_SHA256,
     SPECIALS_TARGET: SPECIALS_AFTER_SHA256,
     RESOURCE_TARGET: RESOURCE_AFTER_SHA256,
+    DATA_TARGET: SEARCH["DATA_AFTER_SHA256"],
+    PROVIDER_TARGET: SEARCH["PROVIDER_AFTER_SHA256"],
+    UTILS_TARGET: SPECIALIZED["UTILS_AFTER_SHA256"],
 }
 
 
@@ -502,7 +526,7 @@ def repaired_player_source(data: bytes) -> bytes:
 
 
 def repaired_resource_source(data: bytes) -> bytes:
-    """Preserve authenticated upstream routes for personal playlist resources."""
+    """Preserve personal routes and fresh partial browse metadata in the cache."""
     if digest(data) != RESOURCE_BEFORE_SHA256:
         message = "Resource manager is not the pinned 7.4.4 release"
         raise ValueError(message)
@@ -517,6 +541,27 @@ def repaired_resource_source(data: bytes) -> bytes:
         message = "Resource manager differs from the reviewed personal repair"
         raise ValueError(message)
     return result
+
+
+def repaired_data_source(data: bytes) -> bytes:
+    """Compose search with the exact reviewed typed-browse source."""
+    browse_source = SPECIALIZED["repaired_data_source"](data)
+    return SPECIALIZED["repaired_source"](
+        browse_source,
+        SEARCH["DATA_BEFORE_SHA256"],
+        SEARCH["DATA_AFTER_SHA256"],
+        SEARCH["DATA_PATCHES"],
+    )
+
+
+def repaired_provider_source(data: bytes) -> bytes:
+    """Use native server pagination only for the marked TV search response."""
+    return SPECIALIZED["repaired_source"](
+        data,
+        SEARCH["PROVIDER_BEFORE_SHA256"],
+        SEARCH["PROVIDER_AFTER_SHA256"],
+        SEARCH["PROVIDER_PATCHES"],
+    )
 
 
 def write_archive(
@@ -552,7 +597,7 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
         raise ValueError(message)
     output_directory.mkdir(parents=True, exist_ok=True)
     destination = (
-        output_directory / "plugin.video.youtube-7.4.4-local-repair-20261129.zip"
+        output_directory / "plugin.video.youtube-7.4.4-local-repair-20261206.zip"
     )
     if destination.exists():
         message = "Refusing to overwrite an existing repair artifact"
@@ -568,6 +613,9 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
             PLAYER_TARGET: repaired_player_source(original.read(PLAYER_TARGET)),
             SPECIALS_TARGET: repaired_specials_source(original.read(SPECIALS_TARGET)),
             RESOURCE_TARGET: repaired_resource_source(original.read(RESOURCE_TARGET)),
+            DATA_TARGET: repaired_data_source(original.read(DATA_TARGET)),
+            PROVIDER_TARGET: repaired_provider_source(original.read(PROVIDER_TARGET)),
+            UTILS_TARGET: repaired_utils_source(original.read(UTILS_TARGET)),
         }
         before_hashes = {name: digest(original.read(name)) for name in changed}
         after_hashes = {name: digest(data) for name, data in changed.items()}
@@ -584,7 +632,7 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
         "upstream_pr": UPSTREAM_PR,
         "upstream_commit": UPSTREAM_COMMIT,
         "license": "GPL-2.0-only",
-        "local_change_date": "2026-11-29",
+        "local_change_date": "2026-12-06",
         "local_change_notice": CHANGE_NOTICE.strip(),
         "python_version": sys.version,
         "zlib_runtime_version": zlib.ZLIB_RUNTIME_VERSION,
@@ -594,13 +642,19 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
         "subscription_change_notice": SPECIALS_NOTICE.strip(),
         "player_change_notice": PLAYER_NOTICE.strip(),
         "personal_playlist_change_notice": RESOURCE_NOTICE.strip(),
+        "browse_metadata_change_notice": SPECIALIZED["DATA_NOTICE"].strip(),
+        "video_metadata_change_notice": SPECIALIZED["UTILS_NOTICE"].strip(),
+        "search_data_change_notice": SEARCH["DATA_NOTICE"].strip(),
+        "search_provider_change_notice": SEARCH["PROVIDER_NOTICE"].strip(),
         "artifact_name": destination.name,
         "artifact_sha256": digest(destination.read_bytes()),
         "scope": (
             "Exclude Android VR adaptive media from DASH and fallback; preserve "
             "scalar first-match defaults "
             "and authentication; read subscriptions, virtual lists and the signed-in "
-            "playlist library without a personal API key"
+            "playlist library without a personal API key; retain typed specialized "
+            "feeds, partial cache metadata and bounded server continuation; "
+            "use the existing TV client for default video search without a key"
         ),
     }
     (output_directory / "repair-provenance.json").write_text(

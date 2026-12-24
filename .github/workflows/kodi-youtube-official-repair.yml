@@ -5,6 +5,8 @@ on:
     paths:
       - ".github/workflows/kodi-youtube-official-repair.yml"
       - "scripts/host/build_youtube_official_repair.py"
+      - "scripts/host/youtube_official_specialized_patches.py"
+      - "scripts/host/youtube_official_search_patches.py"
       - "scripts/host/verify_youtube_official_repair.py"
       - "tests/kodi_youtube_official/**"
       - "docs/kodi-youtube-stock-repair.md"
@@ -12,6 +14,8 @@ on:
     paths:
       - ".github/workflows/kodi-youtube-official-repair.yml"
       - "scripts/host/build_youtube_official_repair.py"
+      - "scripts/host/youtube_official_specialized_patches.py"
+      - "scripts/host/youtube_official_search_patches.py"
       - "scripts/host/verify_youtube_official_repair.py"
       - "tests/kodi_youtube_official/**"
       - "docs/kodi-youtube-stock-repair.md"

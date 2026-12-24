@@ -32,14 +32,17 @@ HASHES = {
         "37cde90c2e01c629d1c20809f17110fba5ef8c19d0d1aa6b7236a645f52b30da",
     },
     "youtube/client/data_client.py": {
-        "afc4fb046bfb65a3a78241ed0449756ef273ec6d0f7b56d26df32b8e08b5a127"
+        "afc4fb046bfb65a3a78241ed0449756ef273ec6d0f7b56d26df32b8e08b5a127",
+        "d658a04acfa1e881b192e7a3174ca4222cf25f4022fb4c0ededfa8c25ffc8a19",
     },
     "youtube/helper/resource_manager.py": {
         "e8c2bd0c5e573f35c24db5f3a022d5c232302fcf6e1ce12c6fd62bf334b04e90",
         "0adee28678f0911cd09581bdb0815fdafb5bcb4841dc8bd3c43869fe8b3f33da",
+        "0d1f74cdfd7ed4e4d39aa782e7cb3ac7325ef51365fca17ed0088e674bbb922d",
     },
     "youtube/helper/utils.py": {
-        "3ca9d11556340828be10582056fe62afb0ff87bc4b354a14ddcfc1e1e9269259"
+        "3ca9d11556340828be10582056fe62afb0ff87bc4b354a14ddcfc1e1e9269259",
+        "7c9bde60f65ee8b13ed947c770cf93b274ba668fc09b9d7ef1564a9359b2f96a",
     },
     "kodion/items/xbmc/xbmc_items.py": {
         "e972638558a10405beb6a90a6217b2940e909c07e237862dc6b14aea44afdb0b"
