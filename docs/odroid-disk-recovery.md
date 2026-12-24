@@ -82,10 +82,15 @@ discovery budget. Invalid values fail before service or alert operations.
 
 A failed start is not judged at once: the unit's own `Restart=` may still bring
 it up. After the recovery pass the guard watches every such unit in one shared
-window of `RESTART_WAIT_SEC=600` seconds (1 through 86400). A unit which comes up
-is not reported as failed; one which settles down, or is still activating when
-the window closes, is. The watch starts and stops nothing. A unit which stayed
-down because its dependency was still retrying is reported, not started again
+window of `RESTART_WAIT_SEC=600` seconds (1 through 86400). A unit counts as up
+only when two polls in a row see it active or reloading with the same
+`InvocationID`, so a restart between them does not pass; a unit that dies after
+that is not watched further. Polls are `POLL_SEC` apart (never more than the
+window), so the window is rounded up to whole polls and a second look may follow
+it. A unit which settles down, keeps restarting, or is still activating when the
+window closes, is reported. A stop seen during the watch (a stop job, or a running
+unit found inactive) is reported as deferred. The watch starts and stops nothing.
+A unit which stayed down because its dependency was still retrying is reported, not started again
 ([#196](https://github.com/alex-mextner/ha-configs-rs-bg/issues/196)).
 
 Start and joined-start clients have two additional bounds: `START_TIMEOUT_SEC=600`

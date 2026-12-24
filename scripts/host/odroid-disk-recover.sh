@@ -362,38 +362,61 @@ recover() {
 # A failed start job is not the unit's last word while its Restart= is still at it: a boot's
 # first ha-compose job can fail and a retry bring the unit up a minute later. Watches all of
 # `failed` in one shared window and keeps there only what stays down. It only looks: nothing
-# is started or stopped, so an administrator's stop is never undone.
+# is started or stopped, so an administrator's stop is never undone; one seen here is
+# reported as deferred. A unit counts as up only when two polls in a row see the same run
+# of it: one that comes up and dies again must still alert. Every poll is a full step
+# apart, so the window ends on the first poll at or past it, and a unit first seen up
+# there gets its second look one step later.
 await_restarts() {
-  local unit jobs state step waited=0
+  local unit state run waited=0
+  local step=$((POLL_SEC < RESTART_WAIT_SEC ? POLL_SEC : RESTART_WAIT_SEC))
+  local -A seen_up=()
   local -a watching=("${failed[@]}") left
   failed=()
   while :; do
     left=()
     for unit in "${watching[@]}"; do
       # Jobs first: one that runs and ends between the two reads shows up in the state.
-      jobs=$(systemctl list-jobs --no-legend --plain "$unit")
+      read_unit_job "$unit"
       state=$(systemctl is-active "$unit")
-      if [[ $state == active || $state == reloading ]]; then
-        info "$unit came up after a failed start"
-        if [[ -n ${missed[$unit]:-} ]]; then
-          warn "started $unit — it was ${missed[$unit]} with no job, the disk's unit chain missed it"
-          started+=("$unit")
+      # A stop in flight, or one that ran between two looks at a running unit. Inactive
+      # with a job queued is the middle of a restart: keep watching.
+      if [[ $odroid_job_kind == stop ||
+        ($state == inactive && -z $odroid_job_kind && -n ${seen_up[$unit]:-}) ]]; then
+        warn "$unit recovery deferred: state=$state job=${odroid_job_kind:-none}"
+        deferred+=("$unit")
+      elif [[ $state == active || $state == reloading ]]; then
+        # InvocationID changes on every start: a new one means it died in between.
+        run=up:$(systemctl show --property=InvocationID --value "$unit")
+        if [[ ${seen_up[$unit]:-} == "$run" ]]; then
+          info "$unit came up after a failed start"
+          if [[ -n ${missed[$unit]:-} ]]; then
+            warn "started $unit — it was ${missed[$unit]} with no job, the disk's unit chain missed it"
+            started+=("$unit")
+          fi
+        elif [[ -n ${seen_up[$unit]:-} ]] && ((waited >= RESTART_WAIT_SEC)); then
+          err "could not start $unit, it keeps restarting after ${waited}s: journalctl -u '$unit'"
+          failed+=("$unit")
+        else
+          seen_up[$unit]=$run
+          left+=("$unit")
         fi
-      # activating includes the auto-restart delay; deactivating, a failed retry's cleanup.
-      elif [[ -z $jobs && $state != activating && $state != deactivating ]]; then
-        err "could not start $unit, it is $state: journalctl -u '$unit'"
-        failed+=("$unit")
-      elif ((waited >= RESTART_WAIT_SEC)); then
-        err "could not start $unit, it is still $state after ${RESTART_WAIT_SEC}s: journalctl -u '$unit'"
-        failed+=("$unit")
       else
-        left+=("$unit")
+        unset 'seen_up[$unit]'
+        # activating includes the auto-restart delay; deactivating, a failed retry's cleanup.
+        if [[ -z $odroid_job_kind && $state != activating && $state != deactivating ]]; then
+          err "could not start $unit, it is $state: journalctl -u '$unit'"
+          failed+=("$unit")
+        elif ((waited >= RESTART_WAIT_SEC)); then
+          err "could not start $unit, it is still $state after ${waited}s: journalctl -u '$unit'"
+          failed+=("$unit")
+        else
+          left+=("$unit")
+        fi
       fi
     done
     ((${#left[@]} > 0)) || break
     watching=("${left[@]}")
-    step=$POLL_SEC
-    ((step > RESTART_WAIT_SEC - waited)) && step=$((RESTART_WAIT_SEC - waited))
     sleep "$step"
     waited=$((waited + step))
   done

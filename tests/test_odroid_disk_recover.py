@@ -58,6 +58,9 @@ case "$1" in
   list-jobs)
     for u; do :; done
     if [ -f "$FIX/jobs/$u" ]; then echo "7 $u $(cat "$FIX/jobs/$u") waiting"; fi ;;
+  show)
+    for u; do :; done
+    cat "$FIX/invocation/$u" 2>/dev/null || echo first-run ;;
   start)
     if [ -f "$FIX/racing-stop/$2" ]; then echo stop > "$FIX/jobs/$2"; fi
     if [ "$(cat "$FIX/jobs/$2" 2>/dev/null)" = stop ] && [[ "$*" == *--job-mode=fail* ]]; then
@@ -88,6 +91,9 @@ if [ -n "$APPEAR_AFTER" ] && [ "$n" -ge "$APPEAR_AFTER" ]; then touch "$BY_UUID_
 # Units move on while the guard sleeps; an empty job file ends the unit's job.
 for f in "$FIX/later-state/$n."*; do
   [ -f "$f" ] && cat "$f" > "$FIX/units/${f#"$FIX/later-state/$n."}"
+done
+for f in "$FIX/later-invocation/$n."*; do
+  [ -f "$f" ] && cat "$f" > "$FIX/invocation/${f#"$FIX/later-invocation/$n."}"
 done
 for f in "$FIX/later-job/$n."*; do
   [ -f "$f" ] || continue
@@ -169,6 +175,7 @@ class Scenario:
     after_start_jobs: Mapping[str, str] = field(default_factory=dict)
     later_states: Mapping[int, Mapping[str, str]] = field(default_factory=dict)
     later_jobs: Mapping[int, Mapping[str, str]] = field(default_factory=dict)
+    later_invocations: Mapping[int, Mapping[str, str]] = field(default_factory=dict)
     restart_wait_sec: int = 20
     start_timeout_sec: str = "600"
     start_budget_sec: str = "900"
@@ -263,6 +270,7 @@ def _write_later_fixture(root: Path, scenario: Scenario) -> None:
     for category, steps in (
         ("later-state", scenario.later_states),
         ("later-job", scenario.later_jobs),
+        ("later-invocation", scenario.later_invocations),
     ):
         for sleep_number, outcomes in steps.items():
             for unit, outcome in outcomes.items():
@@ -289,6 +297,8 @@ def _make_fixture(root: Path, scenario: Scenario) -> None:
         "fixtures/after-start-job",
         "fixtures/later-state",
         "fixtures/later-job",
+        "fixtures/later-invocation",
+        "fixtures/invocation",
     ):
         (root / relative).mkdir()
     for name, content in (
@@ -1042,7 +1052,133 @@ class DiskRecoveryTests(unittest.TestCase):
         self.assertEqual(result.status, 0, result.stderr)
         self.assertEqual(result.telegram, [])
         self.assertEqual(result.start_calls, [HA_COMPOSE])
-        self.assertEqual(result.sleeps, 3)
+        # Up after the third sleep, confirmed by one more look.
+        self.assertEqual(result.sleeps, 4)
+
+    def test_unit_which_dies_again_after_coming_up_is_reported(self) -> None:
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={HA_COMPOSE: "activating"},
+                failing=(HA_COMPOSE,),
+                later_states={
+                    1: {HA_COMPOSE: "active"},
+                    2: {HA_COMPOSE: "activating"},
+                    3: {HA_COMPOSE: "failed"},
+                },
+            )
+        )
+        self.assertEqual(result.status, 1)
+        self.assertIn(
+            f"would not start after the disk appeared: {HA_COMPOSE}",
+            result.telegram[0],
+        )
+
+    def test_unit_first_seen_up_when_the_window_closes_gets_one_more_look(
+        self,
+    ) -> None:
+        for later, status, sleeps in (
+            ({1: {HA_COMPOSE: "active"}}, 0, 2),
+            ({1: {HA_COMPOSE: "active"}, 2: {HA_COMPOSE: "activating"}}, 1, 2),
+        ):
+            with self.subTest(later=later):
+                result = _run(
+                    Scenario(
+                        present=(WD500,),
+                        units={HA_COMPOSE: "activating"},
+                        failing=(HA_COMPOSE,),
+                        later_states=later,
+                        restart_wait_sec=5,
+                    )
+                )
+                self.assertEqual(result.status, status, result.stderr)
+                self.assertEqual(result.sleeps, sleeps)
+
+    def test_reloading_unit_with_its_reload_job_counts_as_up(self) -> None:
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={HA_COMPOSE: "activating"},
+                failing=(HA_COMPOSE,),
+                later_states={1: {HA_COMPOSE: "reloading"}},
+                later_jobs={1: {HA_COMPOSE: "reload"}},
+                restart_wait_sec=5,
+            )
+        )
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual(result.telegram, [])
+
+    def test_stop_seen_during_the_watch_is_reported_as_deferred(self) -> None:
+        for name, states, jobs in (
+            (
+                "stop job in flight",
+                {1: {HA_COMPOSE: "deactivating"}},
+                {1: {HA_COMPOSE: "stop"}},
+            ),
+            (
+                "stop finished between two looks",
+                {1: {HA_COMPOSE: "active"}, 2: {HA_COMPOSE: "inactive"}},
+                {},
+            ),
+        ):
+            with self.subTest(name):
+                result = _run(
+                    Scenario(
+                        present=(WD500,),
+                        units={HA_COMPOSE: "activating"},
+                        failing=(HA_COMPOSE,),
+                        later_states=states,
+                        later_jobs=jobs,
+                    )
+                )
+                self.assertEqual(result.status, 1)
+                self.assertIn("recovery deferred after a stop", result.telegram[0])
+                self.assertNotIn("would not start", result.telegram[0])
+
+    def test_running_unit_caught_mid_restart_stays_watched(self) -> None:
+        # Stopped half of a restart done, the start still queued behind a dependency.
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={HA_COMPOSE: "activating"},
+                failing=(HA_COMPOSE,),
+                later_states={
+                    1: {HA_COMPOSE: "active"},
+                    2: {HA_COMPOSE: "inactive"},
+                    3: {HA_COMPOSE: "active"},
+                },
+                later_jobs={2: {HA_COMPOSE: "start"}, 3: {HA_COMPOSE: ""}},
+                later_invocations={3: {HA_COMPOSE: "second-run"}},
+            )
+        )
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual(result.telegram, [])
+
+    def test_restart_between_two_looks_is_not_counted_as_up(self) -> None:
+        for name, later_states, wait, status in (
+            ("settles down", {1: "active", 3: "failed"}, 20, 1),
+            ("stays up in the second run", {1: "active"}, 20, 0),
+            ("still restarting as the window closes", {1: "active"}, 5, 1),
+        ):
+            with self.subTest(name):
+                result = _run(
+                    Scenario(
+                        present=(WD500,),
+                        units={HA_COMPOSE: "activating"},
+                        failing=(HA_COMPOSE,),
+                        later_states={
+                            n: {HA_COMPOSE: state} for n, state in later_states.items()
+                        },
+                        later_invocations={2: {HA_COMPOSE: "second-run"}},
+                        restart_wait_sec=wait,
+                    )
+                )
+                self.assertEqual(result.status, status, result.stderr)
+                if status:
+                    self.assertIn(
+                        f"would not start after the disk appeared: {HA_COMPOSE}",
+                        result.telegram[0],
+                    )
 
     def test_retries_that_end_down_are_reported_once_they_settle(self) -> None:
         result = _run(
@@ -1074,14 +1210,14 @@ class DiskRecoveryTests(unittest.TestCase):
             )
         )
         self.assertEqual(result.status, 1)
-        # 5 + 5 + 2 seconds once, not once per unit.
+        # Three full polls once, not once per unit: none is shortened to fit the window.
         self.assertEqual(result.sleeps, 3)
         self.assertEqual(result.start_calls, [DOCKER, HA_COMPOSE, SWAP])
         self.assertIn(
             f"would not start after the disk appeared: {DOCKER} {HA_COMPOSE}",
             result.telegram[0],
         )
-        self.assertIn("still activating after 12s", result.stderr)
+        self.assertIn("still activating after 15s", result.stderr)
 
     def test_missed_unit_brought_up_by_restart_is_reported_as_started(self) -> None:
         result = _run(
@@ -1095,6 +1231,7 @@ class DiskRecoveryTests(unittest.TestCase):
         )
         self.assertEqual(result.status, 0, result.stderr)
         self.assertEqual(result.start_calls, [DOCKER])
+        self.assertEqual(result.sleeps, 2)
         self.assertEqual(len(result.telegram), 1)
         self.assertIn(f"started them: {DOCKER}", result.telegram[0])
         self.assertNotIn("would not start", result.telegram[0])
@@ -1113,7 +1250,7 @@ class DiskRecoveryTests(unittest.TestCase):
         )
         self.assertEqual(result.status, 0, result.stderr)
         self.assertEqual(result.telegram, [])
-        self.assertEqual(result.sleeps, 2)
+        self.assertEqual(result.sleeps, 3)
 
     def test_completed_observed_stop_does_not_restart_through_dependent(self) -> None:
         base = Scenario(
