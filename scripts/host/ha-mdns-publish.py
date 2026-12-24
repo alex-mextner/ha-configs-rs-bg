@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Publish the existing Home Assistant mDNS service for the active interface."""
+"""
+Publish ``homeassistant.local`` on the LAN, following the host's primary address.
+
+Home Assistant runs on the host network and announces its own ``_home-assistant._tcp``
+service (instance "Home Assistant"). Registering that instance name here too makes
+zeroconf's probe fail with NonUniqueNameException whenever HA is already up, so this
+script publishes only the host name, through a service of its own that nothing browses.
+"""
 
 import signal
 import socket
@@ -29,10 +36,10 @@ zc = Zeroconf(ip_version=IPVersion.V4Only)
 
 
 def make_service_info(ip: str, port: int = 8123) -> ServiceInfo:
-    """Build the unchanged Home Assistant service announcement."""
+    """Build the announcement whose server record is ``homeassistant.local``."""
     return ServiceInfo(
-        "_home-assistant._tcp.local.",
-        "Home Assistant._home-assistant._tcp.local.",
+        "_ha-hostname._tcp.local.",
+        "homeassistant._ha-hostname._tcp.local.",
         addresses=[socket.inet_aton(ip)],
         port=port,
         properties={},

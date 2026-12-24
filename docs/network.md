@@ -42,10 +42,13 @@ but serves no ports, so the asymmetric-routing problem cannot happen there.
 
 ## mDNS / discovery
 
-- `homeassistant.local` and the `_home-assistant._tcp` service (-> 192.168.0.39:8123) are published
-  on the LAN by `scripts/host/ha-mdns-publish.py`, a systemd *user* unit of `ultra`
+- `homeassistant.local` (-> 192.168.0.39) is published on the LAN by
+  `scripts/host/ha-mdns-publish.py` (private service type `_ha-hostname._tcp`, which nothing
+  browses), a systemd *user* unit of `ultra`
   (`scripts/host/ha-mdns.service`, installed as `~/.config/systemd/user/ha-mdns.service`, linger on).
-  It follows the host's primary IP.
+  It follows the host's primary IP. The `_home-assistant._tcp` service itself is announced by HA,
+  which runs on the host network; publishing the same instance name from the script fails with
+  NonUniqueNameException.
 - Music Assistant sees LAN mDNS itself (host network): Yandex stations, Chromecast, AirPlay, etc.
 - HA on `ha-net` sees LAN mDNS through a filtered relay, the compose service `avahi-reflector`
   (live since 2026-09-26, approved by the owner). It is avahi in reflector mode with two legs:
