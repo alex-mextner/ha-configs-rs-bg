@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry guarded photo archive finalization every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 Europe/Belgrade
+Persistent=true
+AccuracySec=30s
+Unit=family-photos-archive-finalize.service
+
+[Install]
+WantedBy=timers.target

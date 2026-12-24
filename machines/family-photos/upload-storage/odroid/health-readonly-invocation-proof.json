@@ -1,0 +1,31 @@
+{
+  "observed_at": "2026-12-07T20:33:01.513110+00:00",
+  "expected_model": "ST1000LM035-1RK172",
+  "expected_serial": "WKP9VZBN",
+  "device_by_id": "/dev/disk/by-id/ata-ST1000LM035-1RK172_WKP9VZBN",
+  "warnings": [
+    "free-space-below-ten-percent"
+  ],
+  "kernel_device_name": "sde",
+  "smart_exit_status": 96,
+  "power_mode": null,
+  "power_query_status": "checked-awake",
+  "identity_verified": true,
+  "smart_collected": true,
+  "overall_passed": true,
+  "temperature_celsius": 40,
+  "counters": {
+    "5": 0,
+    "187": 2,
+    "197": 0,
+    "198": 0,
+    "199": 7
+  },
+  "counter_increases": {},
+  "free_bytes": 10375245824,
+  "total_bytes": 1000202039296,
+  "free_percent": 1.04,
+  "legacy_source_readonly": true,
+  "kernel_window_start": "2026-12-07T20:15:12.211579+00:00",
+  "kernel_error_event_count": 0
+}

@@ -1,0 +1,62 @@
+{
+  "copy_before": {
+    "OnSuccess": "family-photos-archive-finalize.service",
+    "OnFailure": "service-failover-repair@family-photo-archive-copy-20261207.service.service",
+    "LoadState": "loaded",
+    "ActiveState": "active",
+    "DropInPaths": "/home/ultra/.config/systemd/user/service.d/10-failover.conf /home/ultra/.config/systemd/user/service.d/15-failover-repair.conf /home/ultra/.config/systemd/user/family-photo-archive-copy-20261207.service.d/90-photo-finalize.conf",
+    "MainPID": "2049405",
+    "Result": "success",
+    "ExecMainStatus": "0"
+  },
+  "copy_after": {
+    "OnSuccess": "family-photos-archive-finalize.service",
+    "OnFailure": "service-failover-repair@family-photo-archive-copy-20261207.service.service",
+    "LoadState": "loaded",
+    "ActiveState": "active",
+    "DropInPaths": "/home/ultra/.config/systemd/user/service.d/10-failover.conf /home/ultra/.config/systemd/user/service.d/15-failover-repair.conf /home/ultra/.config/systemd/user/family-photo-archive-copy-20261207.service.d/90-photo-finalize.conf",
+    "MainPID": "2049405",
+    "Result": "success",
+    "ExecMainStatus": "0"
+  },
+  "finalizer": {
+    "OnSuccess": "",
+    "OnFailure": "",
+    "LoadState": "loaded",
+    "ActiveState": "inactive",
+    "DropInPaths": "/home/ultra/.config/systemd/user/service.d/10-failover.conf /home/ultra/.config/systemd/user/family-photos-archive-finalize.service.d/15-failover-repair.conf /home/ultra/.config/systemd/user/family-photos-archive-finalize.service.d/99-private-status.conf",
+    "MainPID": "0",
+    "Result": "success",
+    "ExecMainStatus": "0"
+  },
+  "timer": {
+    "OnSuccess": "",
+    "OnFailure": "",
+    "LoadState": "loaded",
+    "ActiveState": "active",
+    "DropInPaths": "",
+    "NextElapseUSecRealtime": "Mon 2026-12-07 20:30:00 CET",
+    "Result": "success"
+  },
+  "installed_at": "2026-12-07T20:28:19+01:00",
+  "safe_path_status": {
+    "state": "waiting",
+    "at": "2026-12-07T19:28:18.990456+00:00",
+    "ready": false,
+    "reason": "copy-active",
+    "copy_unit": {
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "MainPID": "2049405",
+      "Result": "success",
+      "ExecMainStatus": "0"
+    },
+    "source_scanned": false,
+    "smart_started": false,
+    "queues_changed": false
+  },
+  "private_state_files": [
+    "finalize.lock",
+    "status.json"
+  ]
+}

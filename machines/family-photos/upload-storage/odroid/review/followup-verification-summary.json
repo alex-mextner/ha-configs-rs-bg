@@ -1,0 +1,12 @@
+{
+  "durability_health": {
+    "all_passed": true,
+    "case_count": 10
+  },
+  "smart_admission": {
+    "all_passed": true,
+    "case_count": 12
+  },
+  "actual_copy_receipt_admitted": true,
+  "copy_status_sha256": "fe9202438e66be29995cfaf6e6f4c5fa506cc05e8832d175bd58dd54747fe9bf"
+}

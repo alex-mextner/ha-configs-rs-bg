@@ -1,0 +1,82 @@
+{
+  "at": "2026-12-07T20:39:00.749076+00:00",
+  "scope": "isolated SMART admission tests only",
+  "case_count": 12,
+  "all_passed": true,
+  "device_or_service_access": false,
+  "actual_extended_test_completed": false,
+  "cases": [
+    {
+      "case": "default-zero-status-with-no-test-log",
+      "expected": "new_self_test_log_missing",
+      "observed": "new_self_test_log_missing",
+      "passed": true
+    },
+    {
+      "case": "short-test-cannot-admit-cleanup",
+      "expected": "long_test_not_passed",
+      "observed": "long_test_not_passed",
+      "passed": true
+    },
+    {
+      "case": "unfinished-test-cannot-admit-cleanup",
+      "expected": "long_test_in_progress",
+      "observed": "long_test_in_progress",
+      "passed": true
+    },
+    {
+      "case": "interrupted-test-cannot-admit-cleanup",
+      "expected": "long_test_not_passed",
+      "observed": "long_test_not_passed",
+      "passed": true
+    },
+    {
+      "case": "old-log-cannot-admit-cleanup",
+      "expected": "new_self_test_log_missing",
+      "observed": "new_self_test_log_missing",
+      "passed": true
+    },
+    {
+      "case": "test-before-recorded-launch-rejected",
+      "expected": "long_test_predates_launch",
+      "observed": "long_test_predates_launch",
+      "passed": true
+    },
+    {
+      "case": "new-uncorrectable-report-rejected",
+      "expected": "new_error_counters",
+      "observed": "new_error_counters",
+      "passed": true
+    },
+    {
+      "case": "new-crc-report-rejected",
+      "expected": "new_error_counters",
+      "observed": "new_error_counters",
+      "passed": true
+    },
+    {
+      "case": "pending-sector-rejected",
+      "expected": "current_media_errors",
+      "observed": "current_media_errors",
+      "passed": true
+    },
+    {
+      "case": "different-physical-disk-rejected",
+      "expected": "smart_identity_mismatch",
+      "observed": "smart_identity_mismatch",
+      "passed": true
+    },
+    {
+      "case": "transport-error-bit-rejected",
+      "expected": "smart_command_error",
+      "observed": "smart_command_error",
+      "passed": true
+    },
+    {
+      "case": "new-successful-long-with-historical-bits-admitted",
+      "expected": "admitted",
+      "observed": "admitted",
+      "passed": true
+    }
+  ]
+}

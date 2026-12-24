@@ -1,0 +1,16 @@
+[Unit]
+Description=Verify copied archive, start Seagate SMART, and resume photo queues
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/python3 /home/ultra/.local/libexec/family-photos-storage-guard.py /mnt/models/family-photos-original-backup-20261207 /mnt/models/family-photos
+ExecStart=/usr/bin/python3 /mnt/models/family-photos/ops/finalize-existing-archive.py
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+MemoryMax=512M
+NoNewPrivileges=true
+Restart=no

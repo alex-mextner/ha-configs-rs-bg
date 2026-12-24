@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly lightweight status of the family photo disk
+
+[Timer]
+OnCalendar=*-*-* *:17:00 Europe/Belgrade
+Persistent=true
+AccuracySec=1min
+Unit=family-photos-disk-health.service
+
+[Install]
+WantedBy=timers.target

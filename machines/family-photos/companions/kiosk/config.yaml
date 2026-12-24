@@ -1,0 +1,65 @@
+# Immich Kiosk v0.48.1. API key comes from KIOSK_IMMICH_API_KEY_FILE.
+immich_url: http://family-photos-server:2283
+immich_api_key: ""
+
+# REQUIRED: keep a specific, non-empty allowlist of curated album UUIDs.
+# Share only these albums with the dedicated display account as a viewer.
+albums:
+  - dc32efec-2cef-4924-af8e-aa49978e94e6
+album_order: random
+people: []
+tags: []
+dates: []
+timelines: []
+raw_filters: []
+rating: -1
+memories: false
+memories_only: false
+
+duration: 12
+transition: fade
+layout: single
+image_fit: contain
+image_effect: none
+use_original_image: true
+show_videos: false
+live_photos: false
+show_animated_gifs: false
+show_archived: false
+show_album_name: false
+show_image_date: true
+image_date_format: DD.MM.YYYY
+show_image_location: false
+show_image_qr: false
+show_person_name: false
+show_owner: false
+show_user: false
+show_image_id: false
+disable_navigation: true
+show_clear_cache_button: false
+
+more_info:
+  display: false
+  show:
+    asset_link: false
+    qr_code: false
+    rating: false
+    like_button: false
+    hide_button: false
+
+offline_mode:
+  enabled: false
+
+kiosk:
+  config_validation_level: error
+  port: 3000
+  behind_proxy: true
+  watch_config: false
+  disable_url_queries: true
+  disable_config_endpoint: true
+  enable_url_builder: false
+  demo_mode: false
+  fetched_assets_size: 25
+  cache: true
+  prefetch: true
+  asset_weighting: false

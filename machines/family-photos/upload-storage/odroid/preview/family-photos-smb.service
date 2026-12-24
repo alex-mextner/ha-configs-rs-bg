@@ -1,0 +1,30 @@
+[Unit]
+Description=Protected archive and isolated upload shares for family photos
+Requires=mnt-family\x2dphotos\x2dstorage.mount family-photos-readonly-views.service
+BindsTo=mnt-family\x2dphotos\x2dstorage.mount family-photos-readonly-views.service
+After=mnt-family\x2dphotos\x2dstorage.mount family-photos-readonly-views.service network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+ConditionPathIsMountPoint=/mnt/family-photos-storage
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=notify
+ExecStartPre=/usr/local/libexec/family-photos-share-guard --uploads
+ExecStart=/usr/sbin/smbd --foreground --no-process-group --log-basename=/var/log/family-photos-samba --configfile=/etc/samba/family-photos.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=family-photos-samba
+RuntimeDirectoryMode=0755
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadOnlyPaths=/mnt/family-photos /mnt/family-photos-storage
+ReadWritePaths=/mnt/family-photos-storage/ImmichMedia /var/lib/family-photos-samba /var/cache/family-photos-samba /var/log/family-photos-samba /run/family-photos-samba
+
+[Install]
+WantedBy=family-photos-readonly-views.service

@@ -1,0 +1,15 @@
+[Unit]
+Description=Family photo NTFS storage with protected archive views
+BindsTo=dev-disk-by\x2duuid-3E72E49772E454E5.device
+After=dev-disk-by\x2duuid-3E72E49772E454E5.device
+
+[Mount]
+What=/dev/disk/by-uuid/3E72E49772E454E5
+Where=/mnt/family-photos-storage
+Type=ntfs-3g
+Options=rw,norecover,nosuid,nodev,noexec,uid=995,gid=982,dmask=0027,fmask=0137
+DirectoryMode=0750
+TimeoutSec=60
+
+[Install]
+WantedBy=dev-disk-by\x2duuid-3E72E49772E454E5.device

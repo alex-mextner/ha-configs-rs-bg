@@ -1,0 +1,15 @@
+{
+  "quota_and_recovery": {
+    "return_code": 0,
+    "summary": "........\n----------------------------------------------------------------------\nRan 8 tests in 0.002s\n\nOK\n"
+  },
+  "smart_admission": {
+    "return_code": 0,
+    "summary": "",
+    "case_count": 12
+  },
+  "at": "2026-12-07T20:46:20.288886+00:00",
+  "source_copy_compiles": true,
+  "live_migration_performed": false,
+  "private_media_committed": false
+}

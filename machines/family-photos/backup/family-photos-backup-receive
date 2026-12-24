@@ -1,0 +1,122 @@
+#!/usr/bin/python3
+"""Receive immutable, verified Immich database backups on the Odroid system disk."""
+import datetime, gzip, hashlib, json, os, re, shutil, sys, uuid
+from pathlib import Path
+
+ROOT = Path("/var/backups/family-photos")
+RESERVE = 5 * 1024**3
+REQUIRED = {"public.asset", "public.album", "public.user"}
+
+def sql_structure(path):
+    header = complete = False
+    tables = set()
+    expanded = 0
+    with gzip.open(path, "rt", encoding="utf-8", errors="strict") as stream:
+        for line in stream:
+            expanded += len(line.encode("utf-8"))
+            if line.startswith("-- PostgreSQL database"):
+                header = True
+            if line.startswith("-- PostgreSQL database") and "dump complete" in line:
+                complete = True
+            match = re.match(r"CREATE TABLE\s+(\S+)\s*\(", line)
+            if match:
+                tables.add(match.group(1).replace('"', ""))
+    if not header or not complete or not REQUIRED <= tables:
+        raise RuntimeError("gzip/SQL structure validation failed")
+    return {"tables": len(tables), "required_tables_present": True, "expanded_bytes": expanded}
+
+def checksum(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024**2), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+def metadata(path, digest, size):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
+        raise RuntimeError("existing backup metadata mismatch")
+    if checksum(path) != digest:
+        raise RuntimeError("existing backup checksum mismatch")
+    structure = sql_structure(path)
+    return {"name": path.name, "bytes": size, "sha256": digest, **structure}
+
+def sidecar(path, text):
+    if path.exists():
+        if path.is_symlink() or path.read_text() != text:
+            raise RuntimeError("existing checksum sidecar differs")
+        return
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+def main():
+    if len(sys.argv) != 5:
+        raise RuntimeError("expected status|receive, filename, sha256, size")
+    action, name, digest, size_text = sys.argv[1:]
+    if action not in {"status", "receive"}:
+        raise RuntimeError("unsupported operation")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+\.sql\.gz", name):
+        raise RuntimeError("invalid backup filename")
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise RuntimeError("invalid checksum")
+    size = int(size_text)
+    if size <= 0:
+        raise RuntimeError("empty backup")
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if ROOT.is_symlink():
+        raise RuntimeError("backup directory must not be a symbolic link")
+    os.chmod(ROOT, 0o700)
+    if os.stat(ROOT).st_dev != os.stat("/").st_dev:
+        raise RuntimeError("backup destination is not on the Odroid system filesystem")
+    destination = ROOT / name
+    if destination.exists():
+        result = metadata(destination, digest, size)
+        sidecar(ROOT / (name + ".sha256"), digest + "  " + name + "\n")
+        print(json.dumps({"status": "verified-existing", **result}))
+        return
+    free = shutil.disk_usage(ROOT).free
+    if free < size + RESERVE:
+        raise RuntimeError("insufficient destination capacity; 5 GiB system reserve required")
+    if action == "status":
+        print(json.dumps({"status": "new", "free_bytes": free}))
+        return
+    temporary = ROOT / (".incoming-" + uuid.uuid4().hex)
+    try:
+        received = 0
+        actual = hashlib.sha256()
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
+            while True:
+                block = sys.stdin.buffer.read(1024**2)
+                if not block:
+                    break
+                received += len(block)
+                if received > size:
+                    raise RuntimeError("received more bytes than declared")
+                actual.update(block)
+                output.write(block)
+            output.flush()
+            os.fsync(output.fileno())
+        if received != size or actual.hexdigest() != digest:
+            raise RuntimeError("received backup checksum/length mismatch")
+        result = metadata(temporary, digest, size)
+        os.link(temporary, destination)
+        sidecar(ROOT / (name + ".sha256"), digest + "  " + name + "\n")
+        fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        result["name"] = name
+        print(json.dumps({"status": "copied-verified", "verified_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), **result}))
+    finally:
+        # Remove only this invocation's private transfer temporary, never a backup.
+        if temporary.exists():
+            temporary.unlink()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(json.dumps({"status": "failed", "error": str(error)}), file=sys.stderr)
+        raise SystemExit(1)

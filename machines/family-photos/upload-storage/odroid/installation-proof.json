@@ -1,0 +1,38 @@
+{
+  "installed_at": "2026-12-07T20:09:34.766009+00:00",
+  "live_configs_unchanged": true,
+  "smb_pid_before": "932170",
+  "smb_pid_after": "932170",
+  "safe_check": {
+    "operation_id": "family-photo-upload-20261207",
+    "status": "blocked",
+    "ready": false,
+    "reason_codes": [
+      "archive_verification_missing"
+    ],
+    "media_root": "/mnt/family-photos-storage/ImmichMedia",
+    "share": "//100.116.57.66/family-uploads",
+    "free_bytes": 10375245824,
+    "total_bytes": 1000202039296,
+    "credential_file": "/etc/family-photos/upload-smb-credentials",
+    "backup_path": "/root/storage-diagnostics-20261207-photos/upload-provision/before",
+    "journal_path": "/root/storage-diagnostics-20261207-photos/upload-provision/operation.json",
+    "detail": "A verified archive-copy receipt is required"
+  },
+  "check_exit_status": 3,
+  "smart_was_not_read": true,
+  "source_mount_options": "ro,nosuid,nodev,noexec,relatime,user_id=0,group_id=0,allow_other,blksize=4096",
+  "writer_uid": 995,
+  "read_group_gid": 982,
+  "credential_mode": "0600",
+  "credential_file": "/etc/family-photos/upload-smb-credentials",
+  "preview_testparm": "passed",
+  "copy_pid_before": "2049405",
+  "copy_pid_after": "2049405",
+  "configuration_validation": {
+    "unit_verify_rc": 0,
+    "unit_verify_stderr": "",
+    "kernel_timestamp_parse_rc": 0,
+    "health_timer_current_state": "not-found"
+  }
+}

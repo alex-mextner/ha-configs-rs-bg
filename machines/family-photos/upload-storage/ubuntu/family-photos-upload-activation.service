@@ -1,0 +1,12 @@
+[Unit]
+Description=Guarded one-time family photo upload storage activation
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/python3 %h/.local/libexec/family-photos-storage-guard.py /mnt/models/family-photos-upload-ops /mnt/models/family-photos/data /mnt/models/family-photos/ops
+ExecStart=/usr/bin/python3 /mnt/models/family-photos-upload-ops/activate-upload-storage.py run --config %h/.config/family-photos/upload-storage.json
+SuccessExitStatus=3
+TimeoutStartSec=4h
+TimeoutStopSec=120
+UMask=0077
+Nice=10

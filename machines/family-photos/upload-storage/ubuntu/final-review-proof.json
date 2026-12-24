@@ -1,0 +1,19 @@
+{
+  "verified_at": "2026-12-07T20:23:27.417944+00:00",
+  "policy_tests_passed": 8,
+  "final_worker_copy_and_fsync_fixture_passed": true,
+  "independent_static_review": "no remaining blocking or P2 findings",
+  "production_gates_still_required": true,
+  "source_sha256": {
+    "activate-upload-storage.py": "21353b3eb2c695bf76ef325f5359cfdbf4aced6ae53d746b9036dabe2f3d7bea",
+    "test-policy.py": "04b14460b1352207274587ce3b22b31f684e1fac60a39354e990c5cb19b53cb8",
+    "migrate-media.mjs": "1e7f1f0be742c8ec5c23f74bbdd2d4f43120ee64afa71dd455d7eb4cf68cf362",
+    "activation-safety.conf": "2c0b3d7e5cf219d8d55ab1f4a4dce6a3fb59fbf5213668d9a6aca911fdf82a37",
+    "startup-interlock.conf": "28d74eba02876c413e318b838bbff55433e70046c44da291efcb56d5f3faf68f",
+    "family-photos-upload-activation.timer": "254a8ab1912baaa9cc2f70ecb301e542250ff0534e47450c5b4ee6f24b441832",
+    "startup-interlock.py": "7c236d6986b471cabefeebb445dbd3af42533e3bc7170b765d3791a36b54795a",
+    "README.md": "c8269ed2a1eda86e271fa38e01c3423a5abda67140bac8530c077f879b3edd55",
+    "media-guard.mjs": "1cef2f4bc7e1dd434ea8b2fdc6e3afecc10a726fe7931d05c886d8025bda079b",
+    "family-photos-upload-activation.service": "0cd8368b00114f3d134c566379eeb6c72bbce5d67a7197b66cb335050d8008dc"
+  }
+}

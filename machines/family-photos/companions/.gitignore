@@ -1,0 +1,9 @@
+.env
+secrets/*
+!secrets/*.example
+
+__pycache__/
+memories/seed-manifest.json
+ha-change-state.json
+
+verification/

@@ -1,0 +1,31 @@
+{
+  "container_ids_and_start_times_unchanged": true,
+  "containers": [
+    {
+      "name": "/family-photos-server",
+      "id": "5571e88382bd0145587c23a0d0060af8dac10f5c343315f957a5d0b22420c8c1",
+      "started_at": "2026-12-07T18:46:17.321332588Z",
+      "running": true,
+      "health": "healthy"
+    },
+    {
+      "name": "/family-photos-redis",
+      "id": "e7f0831a48b0b78e2c8121d7bc5eb765db0d69531c459635c38b7cddf32d0240",
+      "started_at": "2026-12-07T18:29:47.429519148Z",
+      "running": true,
+      "health": "healthy"
+    },
+    {
+      "name": "/family-photos-postgres",
+      "id": "c8dc3b04e77c7c515ea36c4952cc0679779a4700ff3e46c8681ed0ebcc30f632",
+      "started_at": "2026-12-07T18:29:47.430036545Z",
+      "running": true,
+      "health": "healthy"
+    }
+  ],
+  "explicit_stop_inactive_seconds": 126.2,
+  "automatic_restarts": 0,
+  "backup_copy_ok": true,
+  "backup_last_success": "2026-12-07T19:02:15.764052+00:00",
+  "backup_directory_mode": "0o700"
+}

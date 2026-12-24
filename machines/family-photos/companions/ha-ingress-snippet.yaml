@@ -1,0 +1,13 @@
+ingress:
+  family_photos:
+    title: Фото семьи
+    icon: mdi:image-multiple
+    url: http://192.168.0.56:22831
+    work_mode: ingress
+    headers:
+      X-Api-Key: !secret family_photos_kiosk_password
+    rewrite:
+      - mode: body
+        name: "^(text/html|application/(javascript|json)|text/(javascript|css))$"
+        match: "([\"'`])/(assets|asset|refresh|clock|weather|sleep|cache|sse|image|live|video|about|recover|webhooks|redirects)(?=/|[\"'?`])"
+        replace: '\1$http_x_ingress_path/\2'

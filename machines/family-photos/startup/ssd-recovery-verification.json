@@ -1,0 +1,22 @@
+{
+  "observed_at": "2026-12-07T22:20:38.412945+00:00",
+  "state": "verified-active-on-ssd",
+  "archive_readonly_bind_count": 2,
+  "server_cifs_mounts": 0,
+  "database_redis_recreated": false,
+  "managed_upload_location": "existing local SSD",
+  "existing_original_http_status": 200,
+  "existing_original_bytes": 7627645,
+  "existing_original_matches_ssd": true,
+  "kiosk_auth_status": 200,
+  "kiosk_unauth_status": 401,
+  "kiosk_png_crc_and_inflate": "passed",
+  "startup_readonly_check": "passed; no compose action",
+  "human_quota_bytes": 5368709120,
+  "metadata_waiting": 0,
+  "thumbnail_waiting_before": 2556,
+  "thumbnail_waiting_after": 2473,
+  "negative_guard_cases_rejected": 9,
+  "usb_reads_for_validation": 0,
+  "archive_identity_or_media_names_published": false
+}

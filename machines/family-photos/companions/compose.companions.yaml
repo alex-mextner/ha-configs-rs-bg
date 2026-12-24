@@ -1,0 +1,88 @@
+name: family-photo-companions
+
+# Installed companion source. Secrets remain in the protected runtime directory.
+services:
+  immich-kiosk:
+    image: ghcr.io/damongolding/immich-kiosk:0.48.1@sha256:1ab6dde5900d73a71e5385f1d9b970d77dd3e96015d0a22ddd078b4b292122a1
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Belgrade
+      KIOSK_IMMICH_URL: ${IMMICH_INTERNAL_URL:-http://family-photos-server:2283}
+      KIOSK_IMMICH_API_KEY_FILE: /run/secrets/kiosk_api_key
+      KIOSK_PASSWORD_FILE: /run/secrets/kiosk_password
+    ports:
+      - "127.0.0.1:22831:3000"
+      - "192.168.0.56:22831:3000"
+    volumes:
+      - type: bind
+        source: ./kiosk
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - kiosk_api_key
+      - kiosk_password
+    networks:
+      - immich_backend
+    healthcheck:
+      test: [CMD, /kiosk, --healthcheck]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # A one-shot CLI worker: no HTTP listener, no timer, no automatic upload.
+  # Invoke with `docker compose --profile films run --rm --no-deps ...`.
+  immich-memories:
+    profiles: [films]
+    image: ghcr.io/sam-dumont/immich-memories:1.0.0@sha256:614db26ff6a6291d7bfcc2ddcfab47257fc9fce1d4f7ca7a7ad8e2359e78ac30
+    entrypoint: [immich-memories]
+    command: [--help]
+    init: true
+    restart: "no"
+    mem_limit: 4g
+    cpus: 2
+    env_file:
+      - ./secrets/memories.env
+    environment:
+      TZ: Europe/Belgrade
+      IMMICH_URL: ${IMMICH_INTERNAL_URL:-http://family-photos-server:2283}
+      IMMICH_MEMORIES_LLM__ENABLED: "false"
+      IMMICH_MEMORIES_AUDIO__NO_MUSIC: "true"
+      IMMICH_MEMORIES_UPLOAD__ENABLED: "false"
+      IMMICH_MEMORIES_AUTOMATION__ENABLED: "false"
+      IMMICH_MEMORIES_NETWORK__GEOCODING: "false"
+      IMMICH_MEMORIES_NETWORK__MAP_TILES: "false"
+    volumes:
+      - type: bind
+        source: ${PHOTO_SERVICE_ROOT:-/mnt/models/family-photos}/memories/state
+        target: /home/immich/.immich-memories
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./memories/config.yaml
+        target: /home/immich/.immich-memories/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PHOTO_SERVICE_ROOT:-/mnt/models/family-photos}/memories/output
+        target: /app/output
+        bind:
+          create_host_path: false
+    networks:
+      - immich_backend
+    healthcheck:
+      disable: true
+
+networks:
+  immich_backend:
+    external: true
+    name: ${IMMICH_DOCKER_NETWORK:?Set the observed Immich Docker network name}
+
+secrets:
+  kiosk_api_key:
+    file: ./secrets/kiosk-api-key
+  kiosk_password:
+    file: ./secrets/kiosk-password

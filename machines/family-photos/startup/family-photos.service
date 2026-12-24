@@ -1,0 +1,22 @@
+[Unit]
+Description=Start family photos after verified storage and read-only source become available
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /home/ultra/.local/libexec/family-photos-start.py
+WorkingDirectory=/home/ultra
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+UMask=0077
+NoNewPrivileges=true
+MemoryMax=256M
+TimeoutStartSec=15min
+TimeoutStopSec=10s
+KillMode=control-group
+Restart=on-failure
+RestartSec=60s
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=default.target

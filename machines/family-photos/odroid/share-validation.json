@@ -1,0 +1,38 @@
+[
+  {
+    "test": "authenticated_read",
+    "share": "family-photographs",
+    "returncode": 0,
+    "listing_lines": 46
+  },
+  {
+    "test": "authenticated_read",
+    "share": "family-snaps",
+    "returncode": 0,
+    "listing_lines": 406
+  },
+  {
+    "test": "anonymous_denied",
+    "returncode": 1,
+    "denied": true,
+    "output": "session setup failed: NT_STATUS_ACCESS_DENIED\n"
+  },
+  {
+    "test": "write_denied",
+    "returncode": 0,
+    "output": "NT_STATUS_ACCESS_DENIED making remote directory \\.readonly-verification-20261207\n",
+    "directory_absent": true
+  },
+  {
+    "test": "missing_mount_rejected",
+    "returncode": 1,
+    "output": "Photo disk is not mounted; refusing to serve fallback directories"
+  },
+  {
+    "test": "unapproved_source_ip_denied",
+    "source": "100.116.57.66",
+    "returncode": 1,
+    "denied": true,
+    "output": "Protocol negotiation to server 100.116.57.66 (for a protocol between SMB2_02 and SMB3) failed: NT_STATUS_INVALID_NETWORK_RESPONSE\n"
+  }
+]

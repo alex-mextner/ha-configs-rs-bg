@@ -127,3 +127,6 @@ custom_components/kettle_cutoff/
 custom_components/yunmi_kettle/
 !www/vacuum-control/vacuum-map-geometry.js
 !www/vacuum-control/vacuum-control-settings.js
+
+# Private household media must never enter the configuration repository.
+/private-media/

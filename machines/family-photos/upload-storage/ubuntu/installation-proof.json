@@ -1,0 +1,17 @@
+{
+  "installed_at": "2026-12-07T20:21:49.612118+00:00",
+  "armed": true,
+  "activation_repair_handler_empty": true,
+  "automatic_restart_disabled": true,
+  "exact_global_dropin_shadowed": "15-failover-repair.conf",
+  "startup_interlock_outside_ssd": true,
+  "one_user_timer_enabled": true,
+  "initial_gate": {
+    "status": "blocked",
+    "reason": "remote_long_test_in_progress",
+    "phase": "waiting",
+    "storage_switched": false,
+    "committed": false
+  },
+  "production_smb_smoke_pending": true
+}

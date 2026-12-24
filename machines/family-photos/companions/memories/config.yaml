@@ -1,0 +1,58 @@
+# Immich Memories v1.0.0; CLI-only, local CPU processing.
+tier: basic
+
+immich:
+  url: http://family-photos-server:2283
+  api_version: v3
+  # API key is supplied by IMMICH_API_KEY in secrets/memories.env.
+
+defaults:
+  scale_mode: fit
+  transition: crossfade
+  add_date: true
+  add_place: false
+
+output:
+  directory: /app/output
+  format: mp4
+  codec: h264
+  resolution: 1080p
+  quality: fast
+  min_free_space_gb: 10
+
+cache:
+  directory: /home/immich/.immich-memories/cache
+
+photos:
+  enabled: true
+  duration: 4.0
+
+audio:
+  no_music: true
+
+# Avoid spending a large fraction of a 30-second film on title/end screens.
+title_screens:
+  enabled: false
+  llm_titles: false
+
+upload:
+  enabled: false
+
+network:
+  geocoding: false
+  map_tiles: false
+
+updates:
+  check_daily: false
+
+advanced:
+  llm:
+    enabled: false
+  automation:
+    enabled: false
+  notifications:
+    enabled: false
+  musicgen:
+    enabled: false
+  ace_step:
+    enabled: false

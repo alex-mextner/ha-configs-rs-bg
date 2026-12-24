@@ -1,0 +1,30 @@
+{
+  "probe": {
+    "programs": [],
+    "stream_groups": [],
+    "streams": [
+      {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 1920,
+        "height": 1080,
+        "r_frame_rate": "30/1",
+        "nb_frames": "900"
+      }
+    ],
+    "format": {
+      "duration": "29.966667",
+      "size": "6048845"
+    }
+  },
+  "full_decode": "passed; no errors",
+  "source_count": 8,
+  "selected_shots": 3,
+  "native_memories_duration_seconds": 10.5,
+  "nominal_delivery_seconds": 30,
+  "duration_adjustment": "Local FFmpeg retiming; 900 frames at 30 fps, reported duration within one frame of 30 seconds",
+  "upload": false,
+  "audio": false,
+  "source_bytes_for_preview_cache": 47359083,
+  "private_details": "Full media paths and content hashes are retained in private runtime evidence."
+}

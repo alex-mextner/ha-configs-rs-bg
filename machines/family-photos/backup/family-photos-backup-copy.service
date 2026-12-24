@@ -1,0 +1,14 @@
+[Unit]
+Description=Create, verify and copy an Immich database backup to Odroid
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /mnt/models/family-photos/ops/copy-database-backups.py --snapshot
+WorkingDirectory=/mnt/models/family-photos
+Environment=TZ=Europe/Belgrade
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+MemoryMax=512M
+NoNewPrivileges=true

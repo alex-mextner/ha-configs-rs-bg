@@ -1,0 +1,26 @@
+{
+  "verified_at": "2026-12-07T20:22:32.692083+00:00",
+  "quotas": {
+    "ultra": 5368709120,
+    "lena": 5368709120,
+    "display": 0
+  },
+  "containers": {
+    "family-photos-server": {
+      "running": true,
+      "health": "healthy",
+      "media_source": "/mnt/models/family-photos/data"
+    },
+    "family-photos-postgres": {
+      "running": true,
+      "health": "healthy",
+      "media_source": null
+    },
+    "family-photos-redis": {
+      "running": true,
+      "health": "healthy",
+      "media_source": "/mnt/models/family-photos/redis"
+    }
+  },
+  "no_production_storage_switch": true
+}

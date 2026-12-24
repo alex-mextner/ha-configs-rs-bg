@@ -1,0 +1,22 @@
+{
+  "data_sync": {
+    "completed": true,
+    "started_at": "2026-12-07T20:25:30.697367+00:00",
+    "finished_at": "2026-12-07T20:25:30.777574+00:00",
+    "copy_status_sha256": "fe9202438e66be29995cfaf6e6f4c5fa506cc05e8832d175bd58dd54747fe9bf",
+    "method": "sync -f destination",
+    "timeout_seconds": 180,
+    "recorded_after_original_verification": true
+  },
+  "verification_finished_at": "2026-12-07T20:16:48.201547+00:00",
+  "verification_finished_at_preserved": true,
+  "completed_and_smart_markers_unchanged": true,
+  "copy_state": {
+    "LoadState": "not-found",
+    "ActiveState": "inactive",
+    "MainPID": "0",
+    "Result": "success",
+    "ExecMainStatus": "0"
+  },
+  "runtime_stage_identical": true
+}

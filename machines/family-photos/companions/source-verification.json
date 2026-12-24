@@ -1,0 +1,23 @@
+{
+  "staged_files": [
+    ".gitignore",
+    "README.md",
+    "compose.companions.yaml",
+    "env.example",
+    "film-verification.json",
+    "ha-ingress-snippet.yaml",
+    "image-verification.json",
+    "ingress-verification.json",
+    "kiosk/config.yaml",
+    "make-film.sh",
+    "memories/config.yaml",
+    "secrets/memories.env.example",
+    "seed_previews.py",
+    "setup_access.py"
+  ],
+  "credential_matches": 0,
+  "python_syntax": "passed",
+  "shell_syntax": "passed",
+  "runtime_compose": "valid",
+  "jpeg_decode": "passed"
+}

@@ -1,0 +1,11 @@
+{
+  "fixture_copy": true,
+  "matching_resume": true,
+  "derived_excluded": true,
+  "unknown_root_preserved": true,
+  "conflict_refused": true,
+  "symlink_refused": true,
+  "wrong_filesystem_guard_refused": true,
+  "files": 4,
+  "bytes": 524330
+}

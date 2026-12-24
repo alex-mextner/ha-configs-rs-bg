@@ -1,0 +1,28 @@
+{
+  "observed_at": "2026-12-07T19:47:08.001059+00:00",
+  "storage": "verified Ubuntu SSD",
+  "quota_per_human_bytes": 5368709120,
+  "tests": [
+    {
+      "account": "ultra",
+      "upload_status": 201,
+      "download_status": 200,
+      "bytes": 248,
+      "exact_download_match": true,
+      "delete_status": 204,
+      "after_delete_status": 400,
+      "only_own_unique_test_asset": true
+    },
+    {
+      "account": "lena",
+      "upload_status": 201,
+      "download_status": 200,
+      "bytes": 248,
+      "exact_download_match": true,
+      "delete_status": 204,
+      "after_delete_status": 400,
+      "only_own_unique_test_asset": true
+    }
+  ],
+  "full_archive_upload_enabled": false
+}

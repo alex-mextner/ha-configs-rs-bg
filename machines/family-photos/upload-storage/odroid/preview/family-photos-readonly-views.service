@@ -1,0 +1,17 @@
+[Unit]
+Description=Read-only views of the two existing photo archives
+Requires=mnt-family\x2dphotos\x2dstorage.mount
+BindsTo=mnt-family\x2dphotos\x2dstorage.mount
+After=mnt-family\x2dphotos\x2dstorage.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/family-photos-readonly-views start
+ExecStop=/usr/local/libexec/family-photos-readonly-views stop
+TimeoutStartSec=60
+TimeoutStopSec=60
+UMask=0077
+
+[Install]
+WantedBy=mnt-family\x2dphotos\x2dstorage.mount

@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+"""Require the expected read-only photo disk before sharing any directory."""
+import json,os,subprocess,sys
+mount_path=sys.argv[1] if len(sys.argv)>1 else '/mnt/family-photos'
+expected='/dev/disk/by-uuid/3E72E49772E454E5'
+if not os.path.ismount(mount_path):
+    sys.exit('Photo disk is not mounted; refusing to serve fallback directories')
+result=subprocess.run(['findmnt','--json','--mountpoint',mount_path,'--output','SOURCE,OPTIONS'],capture_output=True,text=True,check=True)
+entries=json.loads(result.stdout).get('filesystems',[])
+if len(entries)!=1:
+    sys.exit('Expected exactly one photo filesystem')
+entry=entries[0]
+if not os.path.exists(expected) or os.path.realpath(entry['source'])!=os.path.realpath(expected):
+    sys.exit('Photo disk identity mismatch')
+options=set(entry['options'].split(','))
+if 'ro' not in options or 'rw' in options:
+    sys.exit('Photo source must be read-only')
+for name in ['фотографии','фотки']:
+    path=os.path.join(mount_path,name)
+    if not os.path.isdir(path) or os.path.islink(path):
+        sys.exit('Expected photo directory missing or a symbolic link')
+print('Verified expected photo disk, read-only mount, and both photo directories')

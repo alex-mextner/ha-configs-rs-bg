@@ -1,0 +1,57 @@
+{
+  "all_passed": true,
+  "case_count": 10,
+  "live_device_or_service_access": false,
+  "cases": [
+    {
+      "case": "valid-durable-receipt",
+      "result": "admitted",
+      "passed": true
+    },
+    {
+      "case": "missing-durability",
+      "result": "archive_data_sync_missing",
+      "passed": true
+    },
+    {
+      "case": "null-durability",
+      "result": "archive_data_sync_missing",
+      "passed": true
+    },
+    {
+      "case": "false-completion",
+      "result": "archive_data_sync_missing",
+      "passed": true
+    },
+    {
+      "case": "wrong-copy-digest",
+      "result": "archive_data_sync_missing",
+      "passed": true
+    },
+    {
+      "case": "missing-copy-digest",
+      "result": "archive_data_sync_missing",
+      "passed": true
+    },
+    {
+      "case": "string-is-not-receipt",
+      "result": "archive_data_sync_missing",
+      "passed": true
+    },
+    {
+      "case": "health-checked-awake",
+      "filesystem_reads_skipped": false,
+      "passed": true
+    },
+    {
+      "case": "health-skipped-standby",
+      "filesystem_reads_skipped": true,
+      "passed": true
+    },
+    {
+      "case": "health-unsupported-or-unknown",
+      "filesystem_reads_skipped": true,
+      "passed": true
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "observed_at": "2026-12-07T18:48:28.728045+00:00",
+  "device": "/dev/sde",
+  "partition_uuid": "3E72E49772E454E5",
+  "mount": "/mnt/family-photos",
+  "mount_read_only": true,
+  "driver": "usb-storage (BOT)",
+  "usb_speed_mbps": 480,
+  "model": "ST1000LM035-1RK172",
+  "disk_serial": "WKP9VZBN",
+  "enclosure_serial": "NAAS1XZJ",
+  "firmware": "EB01",
+  "smart_overall_passed": true,
+  "power_on_hours": 4394,
+  "temperature_c": 29,
+  "lifetime_temperature_max_c": 64,
+  "reallocated_sectors": 0,
+  "pending_sectors": 0,
+  "offline_uncorrectable": 0,
+  "reported_uncorrectable": 2,
+  "udma_crc_errors": 7,
+  "command_timeout_raw_vendor_encoded": 12885164991,
+  "ata_error_log_entries": 4,
+  "historical_unc_read_errors": [
+    {
+      "power_on_hours": 4338,
+      "description": "Error: UNC at LBA = 0x065c9c80 = 106732672"
+    },
+    {
+      "power_on_hours": 4316,
+      "description": "Error: UNC at LBA = 0x00000000 = 0"
+    }
+  ],
+  "self_tests_logged": 0,
+  "assessment": "Current SMART overall status passes and pending/reallocated sectors are zero, but historical uncorrectable reads, CRC/timeout events and a past thermal threshold failure are present. Full media health is unverified; prioritize copying existing photos. No short or long self-test was started.",
+  "persistent_quirks": "0x2537:0x1066:u,0x2537:0x1068:u,0bc2:231a:u",
+  "persistence_files": [
+    "/boot/armbianEnv.txt",
+    "/etc/modprobe.d/90-family-photos-seagate.conf"
+  ],
+  "prechange_backup_directory": "/root/storage-diagnostics-20261207-photos/pre-bot-persistence",
+  "no_reboot_or_module_unload": true,
+  "original_photos_modified": false
+}

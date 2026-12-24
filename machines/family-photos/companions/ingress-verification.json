@@ -1,0 +1,6 @@
+{
+  "unauthenticated_status": 302,
+  "authenticated_status": 200,
+  "rewritten_resources": 9,
+  "js_css_status": 200
+}

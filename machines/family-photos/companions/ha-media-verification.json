@@ -1,0 +1,30 @@
+{
+  "album_title": "Семейные ролики",
+  "album_media_id": "media-source://immich/d1cd5a79-d2d3-47fe-bf15-577cb938ce57|albums|87f78779-8fbb-42f7-9072-a23be916161d",
+  "asset_title": "<private-selected-film>.mp4",
+  "asset_media_id": "media-source://immich/d1cd5a79-d2d3-47fe-bf15-577cb938ce57|albums|87f78779-8fbb-42f7-9072-a23be916161d|a3d6a423-7459-4f41-a595-6920728c8eda|<private-selected-film>.mp4|video/mp4",
+  "can_play": true,
+  "media_class": "video",
+  "asset_media_content_type": "video/mp4",
+  "resolved_mime_type": "video/mp4",
+  "resolved_url_path": "/immich/d1cd5a79-d2d3-47fe-bf15-577cb938ce57/a3d6a423-7459-4f41-a595-6920728c8eda/fullsize/video/mp4",
+  "resolved_query_keys": [
+    "authSig"
+  ],
+  "http_status": 200,
+  "http_content_type": "application/octet-stream",
+  "bytes_received": 6048845,
+  "matches_fully_decoded_original": true,
+  "mp4_ftyp_verified": true,
+  "tv_playback_started": false,
+  "persistent_source": "/mnt/models/family-photos/memories/published/<private-selected-film>.mp4",
+  "source_mounted_read_only": true,
+  "header_note": "HTTP download uses application/octet-stream; media browser/resolver identify the asset as video",
+  "verified_mount": {
+    "source": "/mnt/models/family-photos/memories/published",
+    "destination": "/external/generated-films",
+    "read_only": true
+  },
+  "unsigned_unauthenticated_http_status": 401,
+  "private_details": "Full media paths and content hashes are retained in private runtime evidence."
+}

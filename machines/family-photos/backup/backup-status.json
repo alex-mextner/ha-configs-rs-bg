@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "last_attempt_at": "2026-12-07T19:09:17.681534+00:00",
+  "last_success_at": "2026-12-07T19:09:46.018344+00:00",
+  "source": "/mnt/models/family-photos/data/backups",
+  "destination": "odroidn2:/var/backups/family-photos",
+  "copied": [
+    "immich-manual-20261207T190917Z.sql.gz"
+  ],
+  "verified_existing": [
+    "immich-manual-20261207T183956Z.sql.gz"
+  ],
+  "auto_delete": false,
+  "latest_backup": "immich-manual-20261207T190917Z.sql.gz",
+  "latest_backup_mtime": "2026-12-07T19:09:19.671243+00:00"
+}

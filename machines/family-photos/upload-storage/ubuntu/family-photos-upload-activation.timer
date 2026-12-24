@@ -1,0 +1,11 @@
+[Unit]
+Description=Check archive and long-test gates before activating photo uploads
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=15min
+AccuracySec=30s
+Unit=family-photos-upload-activation.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,14 @@
+{
+  "image_status": 200,
+  "content_type": "image/jpeg",
+  "bytes": 3911306,
+  "presentation_album_photos": 8,
+  "original_fallback": true,
+  "kiosk_permissions": [
+    "asset.read",
+    "asset.view",
+    "asset.download"
+  ],
+  "jpeg_decode": "passed; no errors",
+  "private_details": "Full media paths and content hashes are retained in private runtime evidence."
+}

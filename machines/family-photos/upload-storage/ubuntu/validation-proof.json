@@ -1,0 +1,19 @@
+{
+  "compose_validation": true,
+  "database_mounts_unchanged": true,
+  "redis_mounts_unchanged": true,
+  "shell_command_preserved": true,
+  "interlock_phase_exit_codes": {
+    "None": 0,
+    "preparing": 1,
+    "frozen": 1,
+    "quiesced": 1,
+    "storage-switched": 1,
+    "candidate-started": 1,
+    "committed": 1,
+    "active": 0,
+    "rolled-back": 0,
+    "recovery-required": 1
+  },
+  "unavailable_ssd_exit_code": 255
+}

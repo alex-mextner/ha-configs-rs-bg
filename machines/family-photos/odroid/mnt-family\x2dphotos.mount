@@ -1,0 +1,15 @@
+[Unit]
+Description=Existing family photo disk (read-only NTFS)
+BindsTo=dev-disk-by\x2duuid-3E72E49772E454E5.device
+After=dev-disk-by\x2duuid-3E72E49772E454E5.device
+
+[Mount]
+What=/dev/disk/by-uuid/3E72E49772E454E5
+Where=/mnt/family-photos
+Type=ntfs-3g
+Options=ro,norecover,nosuid,nodev,noexec
+DirectoryMode=0755
+TimeoutSec=30
+
+[Install]
+WantedBy=dev-disk-by\x2duuid-3E72E49772E454E5.device

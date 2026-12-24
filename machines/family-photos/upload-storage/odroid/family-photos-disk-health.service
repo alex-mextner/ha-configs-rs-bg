@@ -1,0 +1,16 @@
+[Unit]
+Description=Read-only Seagate photo disk health and free-space status
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/family-photos-disk-health
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3min
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/root/storage-diagnostics-20261207-photos/upload-provision
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
