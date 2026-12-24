@@ -228,7 +228,7 @@ class HostPublicationContracts(unittest.TestCase):
                 "module = runpy.run_path('ha-host-actions.py', run_name='installed_contract'); "
                 "print(json.dumps(sorted({path for method, path in module['ROUTES'] "
                 "if path in {'/kodi/status', '/kodi/text-input', '/kodi/keyboard', "
-                "'/kodi/fireplace', '/kodi/youtube/manifest'}})))"
+                "'/kodi/fireplace', '/kodi/photo-gallery', '/kodi/youtube/manifest'}})))"
             )
             # Run the current Python executable with the fixed copied-bundle probe.
             result = subprocess.run(  # noqa: S603
@@ -244,6 +244,7 @@ class HostPublicationContracts(unittest.TestCase):
                 [
                     "/kodi/fireplace",
                     "/kodi/keyboard",
+                    "/kodi/photo-gallery",
                     "/kodi/status",
                     "/kodi/text-input",
                     "/kodi/youtube/manifest",

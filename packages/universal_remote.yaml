@@ -519,8 +519,38 @@ script:
   # Kodi: resume next episode of the last in-progress show.
   kodi_play_next_episode:
     alias: Kodi play next episode
-    mode: single
+    mode: parallel
     sequence:
+      - variables:
+          native_video_lease: "{{ lease | default('', true) }}"
+      - if: "{{ native_video_lease == '' }}"
+        then:
+          - action: rest_command.host_native_video_begin
+            data:
+              kind: episode
+            response_variable: native_admission
+          - if: >-
+              {{ native_admission.status | default(0) != 200
+                 or native_admission.content is not mapping
+                 or native_admission.content.get('ok') is not true
+                 or native_admission.content.get('lease') is not string }}
+            then:
+              - stop: Episode request could not be admitted
+                error: true
+          - variables:
+              native_video_lease: "{{ native_admission.content.get('lease') }}"
+      - action: rest_command.host_native_video_check
+        data:
+          kind: episode
+          lease: "{{ native_video_lease }}"
+        response_variable: native_current
+      - if: >-
+          {{ native_current.status | default(0) != 200
+             or native_current.content is not mapping
+             or native_current.content.get('ok') is not true }}
+        then:
+          - stop: Episode request was superseded
+            error: true
       - action: ekf_appliances.remote_dispatch
         data:
           domain: kodi
@@ -580,24 +610,40 @@ script:
                     sequence:
                       - action: ekf_appliances.remote_dispatch
                         data:
-                          domain: kodi
-                          service: call_method
+                          domain: rest_command
+                          service: host_native_video_episode
                           pair: projector
+                          return_response: true
                           service_data:
-                            entity_id: media_player.home
-                            method: Player.Open
-                            item:
-                              episodeid: "{{ next_ep.episodeid }}"
+                            lease: "{{ native_video_lease }}"
+                            episodeid: "{{ next_ep.episodeid }}"
+                        response_variable: native_open
+                      - if: >-
+                          {{ native_open.status | default(0) != 200
+                             or native_open.content is not mapping
+                             or native_open.content.get('ok') is not true }}
+                        then:
+                          - stop: Episode request could not be opened
+                            error: true
         default:
           # No in-progress shows: fallback to resume, then open Kodi home.
           - action: ekf_appliances.remote_dispatch
             data:
-              domain: media_player
-              service: media_play
+              domain: rest_command
+              service: host_native_video_episode
               pair: projector
+              return_response: true
               service_data:
-                entity_id:
-                - media_player.home
+                lease: "{{ native_video_lease }}"
+                episodeid: "{{ none }}"
+            response_variable: native_open
+          - if: >-
+              {{ native_open.status | default(0) != 200
+                 or native_open.content is not mapping
+                 or native_open.content.get('ok') is not true }}
+            then:
+              - stop: Episode resume was rejected
+                error: true
 
   # Compatibility names now address permanently connected pairs.
   # They no longer switch TV HDMI inputs or shut down the other pair.
@@ -1373,6 +1419,7 @@ automation:
     action:
       - variables:
           ev: "{{ trigger.to_state.attributes.event_type }}"
+          native_video_lease: ""
       - action: script.remote_modes_prepare
         data:
           button: "{{ ev }}"
@@ -1402,6 +1449,22 @@ automation:
           - if: "{{ route.blocked | default('') != '' }}"
             then:
               - stop: Projector command was rejected after the hold window
+      - if: "{{ ev == 'disney_hold' }}"
+        then:
+          - action: rest_command.host_native_video_begin
+            data:
+              kind: episode
+            response_variable: native_admission
+          - if: >-
+              {{ native_admission.status | default(0) != 200
+                 or native_admission.content is not mapping
+                 or native_admission.content.get('ok') is not true
+                 or native_admission.content.get('lease') is not string }}
+            then:
+              - stop: Episode request could not be admitted
+                error: true
+          - variables:
+              native_video_lease: "{{ native_admission.content.get('lease') }}"
       - action: script.source_to_pc
         data:
           received_ms: "{{ trigger.to_state.attributes.last_received | float * 1000 }}"
@@ -1418,6 +1481,8 @@ automation:
         then:
           - delay: "00:00:02"
           - action: script.kodi_play_next_episode
+            data:
+              lease: "{{ native_video_lease }}"
 
   # ===== Yandex voice search → TV =====
   # Triggered by "Алиса, спроси Умный дом найди в телеке <фраза>".

@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """
 Verified fireplace playback with durable, narrowly owned repeat cleanup.
 
@@ -103,12 +104,14 @@ class OwnedPlayback:
         poll_interval: float = 0.05,
         asset_check: Callable[[], None] | None = None,
         repeat_mode: str = "one",
+        picture_handoff: Callable[[float], bool] | None = None,
     ) -> None:
         """Configure callbacks, budgets and any durable prior repeat lease."""
         if repeat_mode not in MODES:
             error_message = "invalid_repeat_mode"
             raise ValueError(error_message)
         self._repeat_mode = repeat_mode
+        self._picture_handoff = picture_handoff
         self.replacement_idle_repeat = None
         self._rpc_callback = rpc
         self._receipt_path = Path(receipt_path)
@@ -552,7 +555,14 @@ class OwnedPlayback:
         if (
             opened is None
             and proof.get("error") == "foreign_player_active"
-            and self._only_audio_active(deadline)
+            and (
+                self._only_audio_active(deadline)
+                or (
+                    force_new
+                    and self._picture_handoff is not None
+                    and self._picture_handoff(deadline) is True
+                )
+            )
         ):
             opened = self._open_confirmed(deadline)
             proof = self._observe(deadline)
@@ -822,6 +832,8 @@ class FireplaceController(_rotation.RotatingFireplaceController):
         **options: Any,
     ) -> None:
         """Bind the shared ownership implementation and legacy asset metadata."""
+        self._picture_handoff_guard = None
+        options.setdefault("picture_handoff", self._may_replace_picture)
         options.setdefault("expected_sha256", MEDIA_SHA256)
         super().__init__(
             OwnedPlayback,
@@ -831,4 +843,20 @@ class FireplaceController(_rotation.RotatingFireplaceController):
             state_writer=atomic_json,
             rejected_error_type=RpcNotDispatchedError,
             **options,
+        )
+
+    def bind_picture_handoff(self, guard: Callable[[str, float], bool]) -> None:
+        """Bind a read-only explicit-intent guard without acquiring controller locks."""
+        if not callable(guard):
+            message = "invalid_picture_handoff"
+            raise TypeError(message)
+        self._picture_handoff_guard = guard
+
+    def _may_replace_picture(self, deadline: float) -> bool:
+        pending = self._pending
+        return bool(
+            pending
+            and pending.get("phase") == "prepared"
+            and self._picture_handoff_guard is not None
+            and self._picture_handoff_guard(pending["request_id"], deadline)
         )

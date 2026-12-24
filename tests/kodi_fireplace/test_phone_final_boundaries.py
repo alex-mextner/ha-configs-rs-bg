@@ -56,22 +56,25 @@ class FinalCoordinatorBoundaries(unittest.TestCase):
         self.coordinator = self.make()
         self.deadline = time.monotonic() + 30
 
-    def make(self) -> intent.MediaIntentCoordinator:
+    def make(self, path: Path | None = None) -> intent.MediaIntentCoordinator:
         return intent.MediaIntentCoordinator(
-            self.path,
+            path or self.path,
             self.power,
             self.native.rpc,
             fireplace_identity=lambda: "prepared",
             cancel_fireplace=lambda _identity: None,
         )
 
-    def open_cast(self) -> tuple[cast.CastRequest, str]:
+    def open_cast(
+        self, coordinator: intent.MediaIntentCoordinator | None = None
+    ) -> tuple[cast.CastRequest, str]:
+        coordinator = coordinator or self.coordinator
         request = cast.CastRequest(
             str(uuid4()), str(uuid4()), "c" * 64, "L_LUpnjgPso", 0.0
         )
-        lease = self.coordinator.claim(request, self.deadline)
-        self.coordinator.wake(request, lease, self.deadline)
-        self.coordinator.mutate(
+        lease = coordinator.claim(request, self.deadline)
+        coordinator.wake(request, lease, self.deadline)
+        coordinator.mutate(
             request,
             lease,
             None,
@@ -81,6 +84,26 @@ class FinalCoordinatorBoundaries(unittest.TestCase):
         )
         return request, lease
 
+    def prepend_legacy_unseen_deliveries(self, count: int) -> None:
+        """
+        Restore pre-upgrade journals that permitted multiple pending Opens.
+
+        Each receipt comes from a real isolated dispatch. Current admission must
+        reject a second unseen Open, while old durable journals remain readable.
+        """
+        receipts = []
+        with patch.object(self.native, "hold_open", new=True):
+            for _index in range(count):
+                old = self.make(self.path.with_name(f"legacy-{uuid4()}.json"))
+                self.open_cast(old)
+                receipts.extend(old.record["deliveries"])
+        self.coordinator.record["deliveries"] = [
+            *receipts,
+            *self.coordinator.record["deliveries"],
+        ]
+        self.coordinator._save()
+        self.coordinator = self.make()
+
     def reserve(self) -> tuple[str, str, str]:
         session = "a" * 16
         url = f"http://127.0.0.1:8798/airplay/{session}.ts"
@@ -88,10 +111,12 @@ class FinalCoordinatorBoundaries(unittest.TestCase):
 
     def test_unseen_capacity_recovers_after_confirmed_native_shutdown(self) -> None:
         self.native.hold_open = True
-        for _ in range(intent.MAX_DELIVERIES):
+        self.open_cast()
+        self.prepend_legacy_unseen_deliveries(intent.MAX_DELIVERIES - 1)
+        actors = list(self.native.actors())
+        with self.assertRaisesRegex(cast.CastRejected, "video_open_pending"):
             self.open_cast()
-        with self.assertRaisesRegex(cast.CastRejected, "unsettled_delivery_limit"):
-            self.open_cast()
+        self.assertEqual(self.native.actors(), actors)
         self.coordinator.observe_native_file(None)
         self.assertEqual(
             len(self.coordinator.record["deliveries"]), intent.MAX_DELIVERIES
@@ -108,12 +133,17 @@ class FinalCoordinatorBoundaries(unittest.TestCase):
         self.native.hold_open = True
         self.open_cast()
         fence = self.coordinator.cancel_media_intent()
-        newer, lease = self.open_cast()
+        actors = list(self.native.actors())
+        with self.assertRaisesRegex(cast.CastRejected, "video_open_pending"):
+            self.open_cast()
+        newer = cast.CastRequest(**self.coordinator.record["request"])
+        lease = self.coordinator.record["lease"]
         before = self.path.read_bytes()
         self.assertFalse(self.coordinator.confirm_power_stopped(fence))
         self.assertEqual(before, self.path.read_bytes())
         self.assertTrue(self.coordinator.current(newer, lease, self.deadline))
-        self.assertEqual(len(self.coordinator.record["deliveries"]), 2)
+        self.assertEqual(len(self.coordinator.record["deliveries"]), 1)
+        self.assertEqual(self.native.actors(), actors)
 
     def test_native_idle_or_newer_playback_does_not_guess_unseen_open_order(
         self,
@@ -140,8 +170,8 @@ class FinalCoordinatorBoundaries(unittest.TestCase):
         self,
     ) -> None:
         self.native.hold_open = True
-        for _ in range(intent.MAX_DELIVERIES):
-            self.open_cast()
+        self.open_cast()
+        self.prepend_legacy_unseen_deliveries(intent.MAX_DELIVERIES - 1)
         self.native.calls.clear()
         self.power.calls.clear()
         status = self.coordinator.delivery_status()

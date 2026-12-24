@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from ha_host_airplay import AirplayBridge
 from ha_host_media_intent import REQUEST_ID, MediaIntentCoordinator, MediaNotDispatched
+from ha_host_native_video import NativeVideoEndpoints
 from ha_youtube_cast import CastRejected, reject
 from ha_youtube_cast_backend import (
     PROTOCOL_VERSION,
@@ -76,6 +77,10 @@ class ConfiguredPower:
     def snapshot(self, deadline: float) -> Any:
         """Read current power only with the configured credential."""
         return self._current().snapshot(deadline)
+
+    def gallery_request(self, deadline: float) -> str:
+        """Read the latest HA gallery request with the current private credential."""
+        return self._current().gallery_request(deadline)
 
     def refresh(self, deadline: float) -> Any:
         """Refresh unavailable power through the established authority."""
@@ -140,6 +145,8 @@ class PhoneBridge:
         self.lock = threading.RLock()
         self.instance: HostBackend | None = None
         self.coordinator: MediaIntentCoordinator | None = None
+        self._gallery_callbacks: dict[str, Callable[..., Any]] | None = None
+        self.native_video = NativeVideoEndpoints(host, self.media)
         self.airplay = AirplayBridge(
             self.media, self.directory / "airplay-sessions.json"
         )
@@ -194,6 +201,11 @@ class PhoneBridge:
             cancel_fireplace=cancel,
             fireplace_delivery=delivery,
         )
+        if self._gallery_callbacks is not None:
+            coordinator.bind_gallery(**self._gallery_callbacks)
+        picture_handoff = getattr(controller, "bind_picture_handoff", None)
+        if callable(picture_handoff):
+            picture_handoff(coordinator.may_replace_owned_gallery)
         native = GuardedHostBinding(
             self._native_rpc,
             coordinator=coordinator,
@@ -206,6 +218,8 @@ class PhoneBridge:
     def _native_rpc(self, method: str, params: dict[str, Any], deadline: float) -> Any:
         try:
             return self.raw_rpc(method, params, deadline)
+        except self.not_dispatched as error:
+            raise MediaNotDispatched(str(error)) from error
         except self.transport_errors as error:
             if str(error) != "rpc_unavailable":
                 raise
@@ -220,6 +234,52 @@ class PhoneBridge:
             if self.coordinator is None or not self.coordinator.ready():
                 reject("backend_not_ready")
             return self.coordinator
+
+    def bind_gallery(
+        self,
+        *,
+        owns_picture_file: Callable[[str], bool],
+        fence_pending_video: Callable[[], None],
+        yield_to_video: Callable[[float], None],
+    ) -> None:
+        """Retain picture callbacks for current and future lazy coordinator binding."""
+        callbacks = {
+            "owns_picture_file": owns_picture_file,
+            "fence_pending_video": fence_pending_video,
+            "yield_to_video": yield_to_video,
+        }
+        if not all(callable(callback) for callback in callbacks.values()):
+            reject("gallery_binding_invalid")
+        with self.lock:
+            self._gallery_callbacks = callbacks
+            if self.coordinator is not None:
+                self.coordinator.bind_gallery(**callbacks)
+
+    def gallery_begin(
+        self, invoke: Callable[[], Any], *, request_id: str, deadline: float
+    ) -> Any:
+        """Accept gallery preparation under the same durable media authority."""
+        return self.media().gallery_begin(
+            invoke, request_id=request_id, deadline=deadline
+        )
+
+    def gallery_actor(
+        self,
+        validate: Callable[[], None],
+        invoke: Callable[[], Any],
+        *,
+        opening: bool,
+        deadline: float,
+        expected_power_revision: str | None = None,
+    ) -> Any:
+        """Route every managed picture mutation through the shared video authority."""
+        return self.media().gallery_actor(
+            validate,
+            invoke,
+            opening=opening,
+            deadline=deadline,
+            expected_power_revision=expected_power_revision,
+        )
 
     def cancel_media_intent(self) -> tuple[str, tuple[str, ...]] | None:
         """Fence queued media locally without blocking the established power action."""
@@ -402,6 +462,7 @@ def install_routes(
     host["ROUTES"].update(
         {
             ("POST", "/kodi/fireplace"): binding.fireplace,
+            ("POST", "/kodi/native-video"): binding.native_video.command,
             ("POST", "/kodi/airplay"): binding.airplay.action,
             ("GET", "/kodi/cast/capabilities"): binding.capabilities,
             ("POST", "/kodi/cast"): binding.action,
@@ -411,6 +472,7 @@ def install_routes(
     )
     host["BODY_ROUTES"].update(
         {
+            ("POST", "/kodi/native-video"),
             ("POST", "/kodi/cast"),
             ("POST", "/kodi/cast/event"),
             ("POST", "/kodi/airplay"),

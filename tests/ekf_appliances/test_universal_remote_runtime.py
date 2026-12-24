@@ -17,6 +17,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 import yaml
 from homeassistant import loader
@@ -48,6 +49,14 @@ WEATHER = "weather.forecast_home_assistant"
 GLOBUS = "light.gostinaia_globus_socket_1"
 TV = "media_player.ue48j5500_ue48j5500"
 PROJECTOR = "media_player.projector"
+NATIVE_VIDEO_ADMISSION = {
+    "rest_command.host_native_video_begin",
+    "rest_command.host_native_video_check",
+}
+NATIVE_VIDEO_ACTORS = {
+    "rest_command.host_native_video_episode",
+    "rest_command.host_kodi_play_path",
+}
 
 # Load the real controller and services without booting unrelated integrations.
 # The boundary models runtime observations and the native shutdown timebase.
@@ -147,9 +156,10 @@ class UniversalRemoteFixture(unittest.IsolatedAsyncioTestCase):
             "light.turn_on",
         }
 
+        actions.update(NATIVE_VIDEO_ADMISSION | NATIVE_VIDEO_ACTORS)
         for action in actions:
             domain, service = action.split(".", 1)
-            if action in {
+            if action in NATIVE_VIDEO_ADMISSION | NATIVE_VIDEO_ACTORS | {
                 "androidtv_remote.send_text",
                 "rest_command.host_kodi_text_input",
                 "kodi.call_method",
@@ -213,6 +223,8 @@ class UniversalRemoteFixture(unittest.IsolatedAsyncioTestCase):
         action = f"{call.domain}.{call.service}"
         data = dict(call.data)
         self.calls.append((action, data))
+        if action in NATIVE_VIDEO_ADMISSION | NATIVE_VIDEO_ACTORS:
+            return self.native_video_response(action, data)
         targets = data.get("entity_id", [])
         if isinstance(targets, str):
             targets = [targets]
@@ -226,6 +238,38 @@ class UniversalRemoteFixture(unittest.IsolatedAsyncioTestCase):
         for entity in targets:
             self.capture_target(call, data, entity)
         return None
+
+    def native_video_response(
+        self, action: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Model pure admission separately from the host's fenced native mutation."""
+        if action == "rest_command.host_native_video_begin":
+            lease = str(uuid4())
+            self.native_video_request = (lease, data["kind"])
+            return {
+                "status": 200,
+                "content": {"ok": True, "protocol": 1, "lease": lease},
+            }
+        kind = data.get("kind")
+        if action == "rest_command.host_native_video_episode":
+            kind = "episode"
+        elif action == "rest_command.host_kodi_play_path":
+            kind = "local"
+        if self.native_video_request != (data.get("lease"), kind):
+            return {
+                "status": 409,
+                "content": {"ok": False, "error": "media_intent_changed"},
+            }
+        if action in NATIVE_VIDEO_ACTORS:
+            self.native_video_mutations.append((action, dict(data)))
+        if action == "rest_command.host_kodi_play_path":
+            return {"status": 200, "content": {"kodi": "opening"}}
+        if action == "rest_command.host_native_video_episode":
+            return {
+                "status": 200,
+                "content": {"ok": True, "protocol": 1, "phase": "opening"},
+            }
+        return {"status": 200, "content": {"ok": True, "protocol": 1}}
 
     def capture_target(self, call, data, entity) -> None:
         state = self.hass.states.get(entity)
@@ -296,6 +340,8 @@ class UniversalRemoteFixture(unittest.IsolatedAsyncioTestCase):
         self.runtime.projector_shutting_down = False
         self.runtime.shutdown.requested_at = 0.0
         self.kodi_responses = {}
+        self.native_video_request = None
+        self.native_video_mutations = []
         self.calls.clear()
         for entity, state in (
             ("input_text.tv_source", "chromecast"),
@@ -440,25 +486,28 @@ class UniversalRemoteFixture(unittest.IsolatedAsyncioTestCase):
         return [
             item
             for item in self.calls
-            if item[0].split(".")[0]
-            in {
-                "climate",
-                "light",
-                "media_player",
-                "remote",
-                "button",
-                "kodi",
-                "ekf_appliances",
-                "rest_command",
-                "androidtv_remote",
-            }
-            or item[0]
-            in {
-                "script.projector_turn_on",
-                "script.projector_turn_off",
-                "script.music_remote_command",
-                "persistent_notification.create",
-            }
+            if item[0] not in NATIVE_VIDEO_ADMISSION
+            and (
+                item[0].split(".")[0]
+                in {
+                    "climate",
+                    "light",
+                    "media_player",
+                    "remote",
+                    "button",
+                    "kodi",
+                    "ekf_appliances",
+                    "rest_command",
+                    "androidtv_remote",
+                }
+                or item[0]
+                in {
+                    "script.projector_turn_on",
+                    "script.projector_turn_off",
+                    "script.music_remote_command",
+                    "persistent_notification.create",
+                }
+            )
         ]
 
     def install_playback_pair(

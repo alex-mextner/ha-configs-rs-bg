@@ -254,6 +254,26 @@ class PowerGate:
     def _read_snapshot(self, deadline: float) -> Any:
         return self._post("/api/template", {"template": SNAPSHOT_TEMPLATE}, deadline)
 
+    def gallery_request(self, deadline: float) -> str:
+        """Read HA's published gallery intent before accepting delayed admission."""
+        remaining(deadline)
+        try:
+            value = self._post(
+                "/api/template",
+                {
+                    "template": (
+                        "{{ states('input_text.projector_gallery_request') | to_json }}"
+                    )
+                },
+                deadline,
+            )
+        except Exception as error:
+            message = "gallery_intent_unavailable"
+            raise CastRejected(message) from error
+        if not isinstance(value, str) or len(value) > MAX_REVISION:
+            reject("gallery_intent_unavailable")
+        return value
+
     def _refresh_entities(self, deadline: float) -> None:
         self._post(
             "/api/services/homeassistant/update_entity",

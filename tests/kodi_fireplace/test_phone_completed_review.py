@@ -25,10 +25,8 @@ class CompletedReviewCoordinatorTests(unittest.TestCase):
         self,
     ) -> None:
         f = self.fixture
-        f.native.hold_open = True
-        f.open_cast()
-        f.native.hold_open = False
         active, lease = f.open_cast()
+        f.prepend_legacy_unseen_deliveries(1)
         self.assertTrue(f.coordinator.current(active, lease, f.deadline))
         self.assertEqual(len(f.coordinator.record["deliveries"]), 2)
         fence = f.coordinator.cancel_media_intent()
@@ -45,11 +43,9 @@ class CompletedReviewCoordinatorTests(unittest.TestCase):
         self,
     ) -> None:
         f = self.fixture
-        f.native.hold_open = True
-        f.open_cast()
-        f.native.hold_open = False
         session, _url, lease = f.reserve()
         f.coordinator.activate_airplay(session, lease, f.deadline)
+        f.prepend_legacy_unseen_deliveries(1)
         self.assertEqual(
             f.coordinator.observe_airplay(session, lease, f.deadline), "playing"
         )

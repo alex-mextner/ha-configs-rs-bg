@@ -213,7 +213,8 @@ script:
   transmission_play_torrent:
     alias: Transmission play torrent in Kodi
     icon: mdi:kodi
-    mode: queued
+    # Admit each user choice before lookup; stale concurrent work is fenced by its lease.
+    mode: parallel
     fields:
       id:
         description: Transmission torrent id.
@@ -228,6 +229,20 @@ script:
         description: series, movies, or auto.
         example: series
     sequence:
+      - action: rest_command.host_native_video_begin
+        data:
+          kind: local
+        response_variable: native_admission
+      - if: >-
+          {{ native_admission.status | default(0) != 200
+             or native_admission.content is not mapping
+             or native_admission.content.get('ok') is not true
+             or native_admission.content.get('lease') is not string }}
+        then:
+          - stop: Video request could not be admitted
+            error: true
+      - variables:
+          native_video_lease: "{{ native_admission.content.get('lease') }}"
       - variables:
           entry_id: "{{ config_entry_id('sensor.transmission_status') }}"
           torrent_id: "{{ id | default('', true) | string }}"
@@ -271,25 +286,39 @@ script:
                     {{ base.rstrip('/') ~ '/' ~ title if base and title else '' }}
       - condition: template
         value_template: "{{ torrent_path | length > 1 }}"
+      - action: rest_command.host_native_video_check
+        data:
+          kind: local
+          lease: "{{ native_video_lease }}"
+        response_variable: native_current
+      - if: >-
+          {{ native_current.status | default(0) != 200
+             or native_current.content is not mapping
+             or native_current.content.get('ok') is not true }}
+        then:
+          - stop: Video request was superseded
+            error: true
       - action: script.projector_start_for_playback
         response_variable: projector_start
       - if: "{{ projector_start.ready | default(false) is not sameas true }}"
         then:
           - stop: Projector power was rejected
             error: true
-      - action: rest_command.host_kodi_start
-        continue_on_error: true
-      - action: rest_command.host_kodi_sync_library
-        data:
-          scan: false
-          start_kodi: false
-        continue_on_error: true
       - action: rest_command.host_kodi_play_path
         data:
+          lease: "{{ native_video_lease }}"
           path: "{{ torrent_path }}"
           id: "{{ torrent_id }}"
           name: "{{ torrent_name }}"
           media_type: "{{ requested_media_type }}"
+        response_variable: native_open
+      - if: >-
+          {{ native_open.status | default(0) != 200
+             or native_open.content is not mapping
+             or native_open.content.get('kodi') != 'opening' }}
+        then:
+          - stop: Video request could not be opened
+            error: true
       - action: persistent_notification.create
         data:
           title: Kodi

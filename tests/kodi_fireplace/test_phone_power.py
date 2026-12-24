@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 HOST = Path(__file__).resolve().parents[2] / "scripts/host"
 sys.path.insert(0, str(HOST))
@@ -105,6 +105,35 @@ class PowerAuthorityTests(unittest.TestCase):
             changed(revision),
             result(2, {"context": {"id": "accepted-context"}}),
         )
+
+    def test_gallery_admission_reads_only_published_ha_intent(self) -> None:
+        with patch.object(self.gate, "_post", return_value="newest-gallery") as post:
+            self.assertEqual(self.gate.gallery_request(self.deadline), "newest-gallery")
+        post.assert_called_once_with(
+            "/api/template",
+            {
+                "template": "{{ states('input_text.projector_gallery_request') | to_json }}"
+            },
+            self.deadline,
+        )
+        self.connect.assert_not_called()
+        self.http.assert_not_called()
+
+    def test_unavailable_gallery_intent_fails_closed_without_leaking_response(
+        self,
+    ) -> None:
+        with (
+            patch.object(self.gate, "_post", side_effect=OSError("private response")),
+            self.assertRaisesRegex(cast.CastRejected, "^gallery_intent_unavailable$"),
+        ):
+            self.gate.gallery_request(self.deadline)
+        for value in (None, {}, "x" * 81):
+            with (
+                self.subTest(value=value),
+                patch.object(self.gate, "_post", return_value=value),
+                self.assertRaisesRegex(cast.CastRejected, "gallery_intent_unavailable"),
+            ):
+                self.gate.gallery_request(self.deadline)
 
     def test_idle_readiness_does_not_connect_or_read_ha(self) -> None:
         self.assertTrue(self.gate.ready())

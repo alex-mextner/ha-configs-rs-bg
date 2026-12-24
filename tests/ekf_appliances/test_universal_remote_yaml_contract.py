@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Routing boundary checks runnable without HA; behavior is tested in HA too."""
 
 from __future__ import annotations
@@ -62,14 +63,16 @@ class UniversalRemoteYamlContractTests(unittest.TestCase):
     def test_no_projector_or_kodi_transport_bypasses_final_dispatch(self) -> None:
         for step in steps(self.doc):
             action = step.get("action")
-            if (
-                not isinstance(action, str)
-                or action == "ekf_appliances.remote_dispatch"
-            ):
+            if not isinstance(action, str) or action in {
+                "ekf_appliances.remote_dispatch",
+                "rest_command.host_native_video_begin",
+                "rest_command.host_native_video_check",
+            }:
                 continue
             with self.subTest(action=action, target=step.get("target")):
                 self.assertFalse(action.startswith("kodi."))
                 self.assertFalse(action.startswith("rest_command.host_kodi_"))
+                self.assertFalse(action.startswith("rest_command.host_native_video_"))
                 if action.startswith(("button.", "media_player.", "remote.")):
                     payload = str(step.get("target", {})) + str(step.get("data", {}))
                     self.assertNotIn("projector", payload)
@@ -120,6 +123,37 @@ class UniversalRemoteYamlContractTests(unittest.TestCase):
         for step in reads:
             self.assertEqual(step["action"], "ekf_appliances.remote_dispatch")
             self.assertIs(step["data"]["return_response"], expr2=True)
+
+    def test_episode_native_actor_keeps_projector_dispatch_and_the_original_lease(
+        self,
+    ) -> None:
+        episode = self.doc["script"]["kodi_play_next_episode"]
+        actors = [
+            step
+            for step in steps(episode)
+            if step.get("action") == "ekf_appliances.remote_dispatch"
+            and step.get("data", {}).get("service") == "host_native_video_episode"
+        ]
+        self.assertEqual(len(actors), 2)
+        for actor in actors:
+            self.assertEqual(actor["data"]["domain"], "rest_command")
+            self.assertEqual(actor["data"]["pair"], "projector")
+            self.assertIs(actor["data"]["return_response"], expr2=True)
+            self.assertEqual(
+                actor["data"]["service_data"]["lease"], "{{ native_video_lease }}"
+            )
+        disney = next(
+            item
+            for item in self.doc["automation"]
+            if item["id"] == "universal_remote_disney"
+        )
+        helpers = [
+            step
+            for step in steps(disney)
+            if step.get("action") == "script.kodi_play_next_episode"
+        ]
+        self.assertEqual(len(helpers), 1)
+        self.assertEqual(helpers[0]["data"]["lease"], "{{ native_video_lease }}")
 
     def test_legacy_callbacks_do_not_create_a_second_timer_or_wake_authority(
         self,

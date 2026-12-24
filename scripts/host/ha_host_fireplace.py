@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Fireplace HTTP glue and bounded Kodi shutdown for the host bridge."""
 
 from __future__ import annotations
@@ -110,6 +111,10 @@ class FireplaceEndpoints:
             self._audit_rpc(method, "transport_unconfirmed", started, exc)
             message = "rpc_transport_unconfirmed"
             raise _fireplace_module.RpcTransportError(message) from exc
+        if method == "Player.Open" and response.get("not_dispatched") is True:
+            self._audit_rpc(method, "not_dispatched", started)
+            message = "rpc_open_rejected"
+            raise RpcNotDispatchedError(message)
         body = response.get("body")
         if (
             not response.get("ok")

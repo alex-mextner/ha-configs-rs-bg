@@ -61,6 +61,20 @@ morskie_svinki_na_proektore:
   icon: mdi:rodent
   mode: single
   sequence:
+  - action: rest_command.host_native_video_begin
+    data:
+      kind: guinea
+    response_variable: native_admission
+  - if: >-
+      {{ native_admission.status | default(0) != 200
+         or native_admission.content is not mapping
+         or native_admission.content.get('ok') is not true
+         or native_admission.content.get('lease') is not string }}
+    then:
+    - stop: Не удалось принять запуск морских свинок
+      error: true
+  - variables:
+      native_video_lease: "{{ native_admission.content.get('lease') }}"
   - action: todo.get_items
     target:
       entity_id: todo.morskie_svinki
@@ -93,6 +107,18 @@ morskie_svinki_na_proektore:
     then:
     - stop: Список морских свинок пуст
       error: true
+  - action: rest_command.host_native_video_check
+    data:
+      kind: guinea
+      lease: "{{ native_video_lease }}"
+    response_variable: native_current
+  - if: >-
+      {{ native_current.status | default(0) != 200
+         or native_current.content is not mapping
+         or native_current.content.get('ok') is not true }}
+    then:
+    - stop: Запуск морских свинок заменён новой командой
+      error: true
   - action: script.projector_start_for_playback
     response_variable: projector_start
   - if: '{{ projector_start.ready | default(false) is not sameas true }}'
@@ -108,42 +134,28 @@ morskie_svinki_na_proektore:
     then:
     - stop: Kodi на проекторе не запустился
       error: true
-  - if: '{{ states(''media_player.home'') in [''playing'', ''paused''] }}'
+  - action: rest_command.host_native_video_guinea
+    data:
+      lease: "{{ native_video_lease }}"
+      files: "{{ files }}"
+    response_variable: native_open
+  - if: >-
+      {{ native_open.status | default(0) != 200
+         or native_open.content is not mapping
+         or native_open.content.get('ok') is not true
+         or native_open.content.get('phase') != 'opening' }}
     then:
-    - action: media_player.media_stop
-      target:
-        entity_id: media_player.home
-    - wait_template: '{{ states(''media_player.home'') not in [''playing'', ''paused'']
-        }}'
-      timeout: 00:00:10
-      continue_on_timeout: true
-    - delay: 00:00:01
-  - action: kodi.call_method
-    target:
-      entity_id: media_player.home
-    data:
-      method: Playlist.Clear
-      playlistid: 1
-  - action: kodi.call_method
-    target:
-      entity_id: media_player.home
-    data:
-      method: Playlist.Add
-      playlistid: 1
-      item: '{{ files }}'
-  - action: kodi.call_method
-    target:
-      entity_id: media_player.home
-    data:
-      method: Player.Open
-      item:
-        playlistid: 1
-        position: 0
-      options:
-        shuffled: false
-        repeat: all
+    - stop: Не удалось запустить морских свинок
+      error: true
   - variables:
-      order_out: '{{ {''order'': entries} }}'
+      order_out: >-
+        {% set result = namespace(order=[]) %}
+        {% for media in native_open.content.get('files', files) %}
+          {% set id = media.file.split('video_id=')[-1] %}
+          {% set match = entries | selectattr('id', 'equalto', id) | list %}
+          {% if match %}{% set result.order = result.order + [match[0]] %}{% endif %}
+        {% endfor %}
+        {{ {'order': result.order} }}
   - stop: ok
     response_variable: order_out
 sleduiushchaia_svinka:

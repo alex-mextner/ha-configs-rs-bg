@@ -68,8 +68,44 @@ rest_command:
       X-HA-Host-Token: !secret host_actions_token
     content_type: "application/json"
     payload: >-
-      {"path": {{ path | to_json }}, "media_type": {{ media_type | to_json }}, "id": {{ id | default('', true) | to_json }}, "name": {{ name | default('', true) | to_json }}}
+      {"path": {{ path | to_json }}, "media_type": {{ media_type | to_json }}, "id": {{ id | default('', true) | to_json }}, "name": {{ name | default('', true) | to_json }}, "lease": {{ lease | default('', true) | to_json }}}
     timeout: 35
+
+  host_native_video_begin:
+    url: http://172.20.0.1:8787/kodi/native-video
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: "{{ {'action': 'begin', 'kind': kind} | to_json }}"
+    timeout: 5
+
+  host_native_video_check:
+    url: http://172.20.0.1:8787/kodi/native-video
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: "{{ {'action': 'check', 'kind': kind, 'lease': lease} | to_json }}"
+    timeout: 5
+
+  host_native_video_guinea:
+    url: http://172.20.0.1:8787/kodi/native-video
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: "{{ {'action': 'guinea', 'lease': lease, 'files': files} | to_json }}"
+    timeout: 30
+
+  host_native_video_episode:
+    url: http://172.20.0.1:8787/kodi/native-video
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: "{{ {'action': 'episode', 'lease': lease, 'episodeid': episodeid | default(none)} | to_json }}"
+    timeout: 30
 
   host_kodi_sync_library:
     url: !secret host_kodi_sync_library_url

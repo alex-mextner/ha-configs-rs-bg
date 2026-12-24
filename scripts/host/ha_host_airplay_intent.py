@@ -207,6 +207,16 @@ class AirplayIntent:
         if not self.ready() or not self._airplay_matches(session_id, lease):
             reject("media_intent_changed")
 
+    def _fence_pending_gallery(self) -> None:
+        """Allow subclasses to fence picture admission without native I/O."""
+
+    def _initial_baseline(self, deadline: float, *, running: bool = True) -> str | None:
+        """Default admission keeps the established strict video identity guard."""
+        return self._native_hash(deadline, running=running)
+
+    def _before_video_open(self, deadline: float) -> None:
+        """Allow a handoff after preparation, under shared actor authority."""
+
     def reserve_airplay(self, session_id: str, url: str) -> str:
         """Fence older media immediately, before any background power or native read."""
         request = airplay_request(session_id, url)
@@ -218,6 +228,7 @@ class AirplayIntent:
                 reject("backend_not_ready")
             if self.record and self.record.get("request") == request:
                 reject("airplay_session_replayed")
+            self._fence_pending_gallery()
             previous = None
             if self.record and self.record["owner"] == "cast":
                 previous = CastRequest(**self.record["request"])
@@ -249,7 +260,7 @@ class AirplayIntent:
         power = self._explicit_snapshot(deadline)
         if power.target is False or power.error is not None:
             reject("power_not_ready")
-        baseline = self._native_hash(deadline, running=power.kodi_on)
+        baseline = self._initial_baseline(deadline, running=power.kodi_on)
         with self.lock:
             self._require_airplay(session_id, lease, deadline)
             if self.record["phase"] != "reserved":
@@ -349,22 +360,20 @@ class AirplayIntent:
         if not power.ready:
             reject("power_not_ready")
         self._baseline(power, deadline)
+        self._before_video_open(deadline)
         self.record.update(phase="opening", hashes=[digest(request["url"])])
         self._remember_delivery(
             "airplay", request, lease, power.revision, self.record["hashes"]
         )
-        self.raw_rpc(
-            "Player.Open",
-            airplay_open_parameters(session_id, request["url"]),
-            deadline,
+        self._dispatch_video_open(
+            airplay_open_parameters(session_id, request["url"]), deadline, lease
         )
 
     def cancel_airplay(self, session_id: str, lease: str) -> None:
         """Revoke a pending or delivered session without dispatching native actors."""
         with self.lock:
             if self._airplay_matches(session_id, lease):
-                self.record.update(owner="none", phase="cancelled", ended_hash=None)
-                self._save()
+                self._cancel_retained_owner()
             getattr(self, "_airplay_admissions", {}).pop(lease, None)
             self._airplay_controls.pop(lease, None)
 
@@ -380,21 +389,34 @@ class AirplayIntent:
             None,
         )
 
+    def _record_airplay_match(self, row: dict[str, Any], actual: str) -> None:
+        """Persist this observation while retaining every outstanding Stop."""
+        row.update(matched=True, phase="observed")
+        self.record["deliveries"] = [
+            item
+            for item in self._deliveries()
+            if item is row
+            or not item["matched"]
+            or actual in item["hashes"]
+            or item["phase"] == "stopping"
+        ]
+        self._save()
+
     def _observe_airplay_file(
         self, session_id: str, lease: str, actual: str | None
     ) -> str:
         row = self._airplay_delivery(session_id, lease)
         if row is None:
             reject("media_intent_changed")
+        if row["phase"] == "stopping":
+            self.observe_native_file(actual)
+            if row["phase"] == "stopping":
+                return "pending"
+            self.cancel_airplay(session_id, lease)
+            return "cancelled"
         if actual in row["hashes"]:
             if not row["matched"]:
-                row.update(matched=True, phase="observed")
-                self.record["deliveries"] = [
-                    item
-                    for item in self._deliveries()
-                    if item is row or not item["matched"] or actual in item["hashes"]
-                ]
-                self._save()
+                self._record_airplay_match(row, actual)
             return "playing"
         if row["matched"] or (actual is not None and actual != self.record["baseline"]):
             self.cancel_airplay(session_id, lease)
@@ -478,24 +500,6 @@ class AirplayIntent:
         with self.lock:
             if not self.ready():
                 reject("backend_not_ready")
-            row = self._airplay_delivery(session_id, lease)
-            if row is None:
-                return "stopped"
-            actual = self._native_hash(deadline)
-            if actual not in row["hashes"]:
-                if not row["matched"]:
-                    return "pending"
-                self.confirmed_stop_baseline(row, actual)
-                self._retire_delivery(row)
-                return "stopped" if actual is None else "superseded"
-            row.update(matched=True, phase="stopping")
-            self._save()
-            if self._native_hash(deadline) not in row["hashes"]:
-                reject("native_owner_changed")
-            self.raw_rpc("Player.Stop", {"playerid": 1}, deadline)
-            actual = self._native_hash(deadline)
-            if actual in row["hashes"]:
-                return "pending"
-            self.confirmed_stop_baseline(row, actual)
-            self._retire_delivery(row)
-            return "stopped" if actual is None else "superseded"
+            return self._settle_video_delivery(
+                self._airplay_delivery(session_id, lease), deadline
+            )

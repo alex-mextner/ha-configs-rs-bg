@@ -1,0 +1,540 @@
+# Explicit requests only; preparation never powers devices.
+rest_command:
+  host_projector_photo_gallery:
+    url: http://172.20.0.1:8787/kodi/photo-gallery
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret 'host_actions_token'
+    content_type: application/json
+    payload: '{{ {''action'': gallery_action, ''request_id'': gallery_request_id} | to_json }}'
+    timeout: 90
+  host_projector_photo_gallery_status:
+    url: http://172.20.0.1:8787/kodi/photo-gallery
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret 'host_actions_token'
+    content_type: application/json
+    payload: '{{ {''action'': ''status'', ''request_id'': gallery_request_id} | to_json }}'
+    timeout: 8
+  host_projector_photo_gallery_actor:
+    url: http://172.20.0.1:8787/kodi/photo-gallery
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret 'host_actions_token'
+    content_type: application/json
+    payload: >-
+      {{ dict(action=gallery_action, request_id=gallery_request_id,
+              **({'power_revision': gallery_power_revision} if gallery_action == 'open' else {})) | to_json }}
+    timeout: 25
+input_text:
+  projector_gallery_request:
+    name: Projector photo gallery session
+    max: 80
+    initial: ''
+  projector_gallery_active_request:
+    name: Active projector photo gallery session
+    max: 80
+  projector_gallery_dispatched_request:
+    name: Dispatched projector photo gallery session
+    max: 80
+  projector_gallery_power_transition:
+    name: Confirmed gallery power transition
+    max: 255
+    initial: '{}'
+script:
+  family_photos_projector:
+    alias: Фотографии на проекторе
+    description: Показывает наши фотографии, снятые начиная с 15 октября 2025 года.
+    icon: mdi:image-multiple
+    mode: parallel
+    max: 10
+    sequence:
+    - variables:
+        gallery_request_id: '{{ now().strftime(''%Y%m%dT%H%M%S%f'') }}'
+        initial_power_revision: '{{ state_attr(''media_player.projector'', ''power_intent_revision'') }}'
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.projector_gallery_request
+      data:
+        value: '{{ gallery_request_id }}'
+    - variables:
+        gallery_admission:
+          status: 0
+          content: {}
+    - action: rest_command.host_projector_photo_gallery_actor
+      data:
+        gallery_action: begin
+        gallery_request_id: '{{ gallery_request_id }}'
+      response_variable: gallery_admission
+      continue_on_error: true
+    - condition: template
+      value_template: '{{ states(''input_text.projector_gallery_request'') == gallery_request_id }}'
+    - if: >-
+        {{ gallery_admission.status | default(0) != 200 or gallery_admission.content is not mapping
+           or gallery_admission.content.get('ok') is not true
+           or gallery_admission.content.get('request_id') != gallery_request_id }}
+      then:
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: Не удалось принять запрос фотогалереи. Проверьте доступность управления проектором и повторите запуск.
+      - stop: Запрос фотографий не принят.
+        error: true
+    - action: script.projector_gallery_launch
+      data:
+        gallery_request_id: '{{ gallery_request_id }}'
+        initial_power_revision: '{{ initial_power_revision }}'
+  projector_gallery_launch:
+    alias: Подготовка показа фотографий
+    description: Последовательно выполняет последний принятый запрос галереи.
+    mode: queued
+    max: 10
+    sequence:
+    - condition: template
+      value_template: '{{ states(''input_text.projector_gallery_request'') == gallery_request_id }}'
+    - variables:
+        gallery_power_transition: '{{ states(''input_text.projector_gallery_power_transition'') | from_json({})
+          }}'
+        initial_power_revision: '{{ gallery_power_transition.get(''after'') if gallery_power_transition is mapping
+          and gallery_power_transition.get(''before'') == initial_power_revision and gallery_power_transition.get(''after'')
+          == state_attr(''media_player.projector'', ''power_intent_revision'') and state_attr(''media_player.projector'',
+          ''last_power_intent'') is true else initial_power_revision }}'
+    - variables:
+        prepared:
+          status: 0
+          content: {}
+        gallery_status:
+          status: 0
+          content: {}
+    - action: rest_command.host_projector_photo_gallery
+      data:
+        gallery_action: prepare
+        gallery_request_id: '{{ gallery_request_id }}'
+      response_variable: prepared
+      continue_on_error: true
+    - if: |-
+        {{ prepared.status | default(0) != 200 or prepared.content is not mapping
+           or prepared.content.get('ok') is not true
+           or prepared.content.get('request_id') != gallery_request_id
+           or prepared.content.get('count', 0) | int <= 0 }}
+      then:
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: |-
+            {% set reason = prepared.content.get('error', '') if prepared.content is mapping else '' %} {% if reason in ['no_eligible_photos', 'no_verified_photo_previews'] %}
+              Пока нет готовых фотографий с подтверждённой датой съёмки начиная с 15 октября 2025 года. Добавьте их в семейное фотохранилище.
+            {% elif reason == 'gallery_busy' %}
+              Предыдущая подготовка фотографий ещё завершается. Повторите запуск немного позже.
+            {% elif reason == 'gallery_cache_full' %}
+              Фотографии предыдущих запусков ещё занимают доступную память. Подождите несколько минут и повторите запуск.
+            {% else %}
+              Не удалось подготовить фотогалерею. Проверьте доступность семейного фотохранилища.
+            {% endif %}
+      - stop: Фотогалерея пока не готова. Проектор не включён.
+        error: true
+    - if: '{{ initial_power_revision is none }}'
+      then:
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: Управление проектором пока недоступно. Повторите запуск после восстановления связи.
+      - stop: Нет подтверждённого состояния питания проектора.
+        error: true
+    - condition: template
+      value_template: |-
+        {{ states('input_text.projector_gallery_request') == gallery_request_id
+           and state_attr('media_player.projector', 'power_intent_revision') == initial_power_revision }}
+    - variables:
+        power_before: '{{ state_attr(''media_player.projector'', ''power_intent_revision'') }}'
+    - action: script.projector_start_for_playback
+      response_variable: projector_start
+    - if: '{{ projector_start.ready | default(false) is not sameas true }}'
+      then:
+      - stop: Проектор не подтвердил готовность.
+        error: true
+    - variables:
+        power_revision: '{{ state_attr(''media_player.projector'', ''power_intent_revision'') }}'
+    - if: |-
+        {{ power_before is string and power_revision is string
+           and power_before.rsplit(':', 1)[0] == power_revision.rsplit(':', 1)[0]
+           and (power_revision.rsplit(':', 1)[1] | int(-1)) == (power_before.rsplit(':', 1)[1] | int(-1)) + 1
+           and state_attr('media_player.projector', 'last_power_intent') is true }}
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.projector_gallery_power_transition
+        data:
+          value: '{{ {''before'': power_before, ''after'': power_revision} | to_json }}'
+    - wait_template: |-
+        {{ states('input_text.projector_gallery_request') != gallery_request_id
+           or state_attr('media_player.projector', 'power_intent_revision') != power_revision
+           or (is_state('binary_sensor.projector_hdmi_connected', 'on')
+               and is_state('sensor.kodi_service_state', 'on')
+               and states('media_player.home') in ['on', 'idle', 'paused', 'playing']
+               and states('media_player.projector') not in ['off', 'unknown', 'unavailable']
+               and state_attr('media_player.projector', 'last_power_intent') is true
+               and state_attr('media_player.projector', 'power_sync_target') is none
+               and state_attr('media_player.projector', 'power_sync_error') is none) }}
+      timeout: 00:02:00
+      continue_on_timeout: true
+    - if: |-
+        {{ not wait.completed
+           or states('input_text.projector_gallery_request') != gallery_request_id
+           or state_attr('media_player.projector', 'power_intent_revision') != power_revision
+           or not is_state('binary_sensor.projector_hdmi_connected', 'on')
+           or not is_state('sensor.kodi_service_state', 'on')
+           or states('media_player.home') not in ['on', 'idle', 'paused', 'playing']
+           or states('media_player.projector') in ['off', 'unknown', 'unavailable']
+           or state_attr('media_player.projector', 'last_power_intent') is not true
+           or state_attr('media_player.projector', 'power_sync_target') is not none
+           or state_attr('media_player.projector', 'power_sync_error') is not none }}
+      then:
+      - stop: Запуск фотографий отменён или Kodi не готов.
+        error: true
+    - condition: template
+      value_template: |-
+        {{ states('input_text.projector_gallery_request') == gallery_request_id
+           and state_attr('media_player.projector', 'power_intent_revision') == power_revision }}
+    - action: script.projector_gallery_picture_command
+      data:
+        gallery_control: open
+        gallery_request_id: '{{ gallery_request_id }}'
+        gallery_power_revision: '{{ power_revision }}'
+      response_variable: gallery_dispatch
+    - condition: template
+      value_template: '{{ gallery_dispatch is mapping and gallery_dispatch.get(''attempted'') is true }}'
+    - if: '{{ gallery_dispatch.get(''not_dispatched'') is true }}'
+      then:
+      - if: |-
+          {{ states('input_text.projector_gallery_request') != gallery_request_id
+             or state_attr('media_player.projector', 'power_intent_revision') != power_revision }}
+        then:
+        - stop: Запуск фотографий отменён.
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: Не удалось запустить фотографии. Проверьте доступность Kodi и повторите запуск.
+            Предыдущий показ можно остановить кнопкой «Остановить».
+      - stop: Команда показа фотографий не выполнена.
+        error: true
+    - variables:
+        confirmation_deadline: '{{ as_timestamp(now()) + 15 }}'
+    - repeat:
+        sequence:
+        - action: rest_command.host_projector_photo_gallery_status
+          data:
+            gallery_request_id: '{{ gallery_request_id }}'
+          response_variable: gallery_status
+          continue_on_error: true
+        - if: |-
+            {{ gallery_status.content is not mapping
+               or gallery_status.content.get('active') is not true }}
+          then:
+          - delay: 00:00:01
+        until: |-
+          {{ (gallery_status.status | default(0) == 200
+              and gallery_status.content is mapping
+              and gallery_status.content.get('ok') is true
+              and (gallery_status.content.get('active') is true
+                   or gallery_status.content.get('cancelled') is true)
+              and gallery_status.content.get('request_id') == gallery_request_id)
+             or repeat.index >= 10
+             or as_timestamp(now()) >= confirmation_deadline | float }}
+    - if: |-
+        {{ states('input_text.projector_gallery_request') != gallery_request_id
+           or state_attr('media_player.projector', 'power_intent_revision') != power_revision
+           or (gallery_status.content is mapping
+               and gallery_status.content.get('request_id') == gallery_request_id
+               and gallery_status.content.get('cancelled') is true) }}
+      then:
+      - action: script.projector_gallery_picture_command
+        data:
+          gallery_control: stop
+          gallery_request_id: '{{ gallery_request_id }}'
+      - stop: Запуск фотографий отменён.
+    - if: |-
+        {{ gallery_status.status | default(0) != 200 or gallery_status.content is not mapping
+           or gallery_status.content.get('ok') is not true
+           or gallery_status.content.get('active') is not true
+           or gallery_status.content.get('request_id') != gallery_request_id }}
+      then:
+      - action: script.projector_gallery_picture_command
+        data:
+          gallery_control: stop
+          gallery_request_id: '{{ gallery_request_id }}'
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: Kodi не подтвердил показ фотографий. Проверьте доступность Kodi и повторите запуск; предыдущий
+            показ можно остановить кнопкой «Остановить».
+      - stop: Kodi не подтвердил показ выбранных фотографий.
+        error: true
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.projector_gallery_active_request
+      data:
+        value: '{{ gallery_request_id }}'
+    - action: persistent_notification.dismiss
+      data:
+        notification_id: projector_photo_gallery
+  projector_gallery_control:
+    alias: Управление фотогалереей
+    mode: single
+    fields:
+      gallery_control:
+        required: true
+        selector:
+          select:
+            options:
+            - next
+            - previous
+    sequence:
+    - variables:
+        active_request_id: '{{ states(''input_text.projector_gallery_active_request'') }}'
+        gallery_status:
+          status: 0
+          content: {}
+    - condition: template
+      value_template: |-
+        {{ gallery_control in ['next', 'previous']
+           and active_request_id not in ['', 'unknown', 'unavailable'] }}
+    - action: script.projector_gallery_picture_command
+      data:
+        gallery_control: '{{ gallery_control }}'
+        gallery_request_id: '{{ active_request_id }}'
+  projector_gallery_next:
+    alias: Следующая фотография
+    icon: mdi:skip-next
+    sequence:
+    - action: script.projector_gallery_control
+      data:
+        gallery_control: next
+  projector_gallery_previous:
+    alias: Предыдущая фотография
+    icon: mdi:skip-previous
+    sequence:
+    - action: script.projector_gallery_control
+      data:
+        gallery_control: previous
+  projector_gallery_stop:
+    alias: Остановить фотографии на проекторе
+    icon: mdi:stop
+    mode: parallel
+    sequence:
+    - variables:
+        candidate_requests: |-
+          {{ [states('input_text.projector_gallery_active_request'),
+              states('input_text.projector_gallery_dispatched_request')]
+             | reject('in', ['', 'unknown', 'unavailable']) | unique | list }}
+        stop_failures: []
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.projector_gallery_request
+      data:
+        value: ''
+    - repeat:
+        for_each: '{{ candidate_requests }}'
+        sequence:
+        - variables:
+            stop_result: {}
+        - action: script.projector_gallery_picture_command
+          data:
+            gallery_control: stop
+            gallery_request_id: '{{ repeat.item }}'
+          response_variable: stop_result
+          continue_on_error: true
+        - if: '{{ stop_result is not mapping or stop_result.get(''ok'') is not true }}'
+          then:
+          - variables:
+              stop_failures: '{{ stop_failures + [repeat.item] }}'
+    - if: '{{ stop_failures | count > 0 }}'
+      then:
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: Не удалось подтвердить остановку всех запросов фотографий. Отмена запрошена для каждого показа.
+            Проверьте связь с Kodi. Если сообщение остаётся после восстановления связи, выключите проектор в
+            Home Assistant и запустите фотографии снова.
+      - stop: Не все остановки фотогалереи подтверждены.
+        error: true
+    max: 10
+  projector_gallery_picture_command:
+    alias: Изменить показ фотографий
+    mode: queued
+    max: 20
+    sequence:
+    - variables:
+        gallery_status:
+          status: 0
+          content: {}
+        mutation_response:
+          status: 0
+          content: {}
+        previous_dispatch: '{{ states(''input_text.projector_gallery_dispatched_request'') }}'
+    - condition: template
+      value_template: '{{ gallery_control in [''open'', ''stop'', ''next'', ''previous''] and gallery_request_id
+        not in ['''', ''unknown'', ''unavailable''] }}'
+    - if: '{{ gallery_control == ''open'' }}'
+      then:
+      - if: '{{ previous_dispatch not in ['''', ''unknown'', ''unavailable'', gallery_request_id] }}'
+        then:
+        - action: rest_command.host_projector_photo_gallery_status
+          data:
+            gallery_request_id: '{{ previous_dispatch }}'
+          response_variable: gallery_status
+          continue_on_error: true
+        - if: |-
+            {{ gallery_status.status | default(0) != 200 or gallery_status.content is not mapping
+               or gallery_status.content.get('ok') is not true
+               or gallery_status.content.get('request_id') != previous_dispatch }}
+          then:
+          - action: persistent_notification.create
+            data:
+              notification_id: projector_photo_gallery
+              title: Фотографии на проекторе
+              message: Не удалось проверить предыдущий показ фотографий. Проверьте связь с Kodi. Если сообщение
+                остаётся после восстановления связи, выключите проектор в Home Assistant и запустите фотографии снова.
+          - stop: Сохраняем неподтверждённый предыдущий показ.
+        - if: '{{ gallery_status.content.get(''active'') is true }}'
+          then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.projector_gallery_active_request
+            data:
+              value: '{{ previous_dispatch }}'
+      - condition: template
+        value_template: |-
+          {{ states('input_text.projector_gallery_request') == gallery_request_id
+             and state_attr('media_player.projector', 'power_intent_revision') == gallery_power_revision }}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.projector_gallery_dispatched_request
+        data:
+          value: '{{ gallery_request_id }}'
+      - condition: template
+        value_template: |-
+          {{ states('input_text.projector_gallery_request') == gallery_request_id
+             and state_attr('media_player.projector', 'power_intent_revision') == gallery_power_revision }}
+    - action: rest_command.host_projector_photo_gallery_actor
+      data:
+        gallery_action: '{{ gallery_control }}'
+        gallery_request_id: '{{ gallery_request_id }}'
+        gallery_power_revision: '{{ gallery_power_revision | default(none) }}'
+      response_variable: mutation_response
+      continue_on_error: true
+    - if: |-
+        {{ gallery_control != 'open' and
+           (mutation_response.status | default(0) != 200
+            or mutation_response.content is not mapping
+            or mutation_response.content.get('ok') is not true
+            or mutation_response.content.get('request_id') != gallery_request_id) }}
+      then:
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: >-
+            {% if gallery_control == 'stop' %}
+              Не удалось подтвердить остановку фотографий. Проверьте связь с Kodi. Если сообщение остаётся
+              после восстановления связи, выключите проектор в Home Assistant и запустите фотографии снова.
+            {% else %}
+              Не удалось подтвердить переключение фотографии. Проверьте связь с Kodi и повторите команду.
+            {% endif %}
+      - stop: Kodi не подтвердил выполнение команды фотогалереи.
+        error: true
+    - if: |-
+        {{ gallery_control == 'stop' and mutation_response.status | default(0) == 200
+           and mutation_response.content is mapping and mutation_response.content.get('ok') is true
+           and mutation_response.content.get('request_id') == gallery_request_id
+           and mutation_response.content.get('active') is false }}
+      then:
+      - repeat:
+          for_each:
+          - input_text.projector_gallery_active_request
+          - input_text.projector_gallery_dispatched_request
+          sequence:
+          - if: '{{ states(repeat.item) == gallery_request_id }}'
+            then:
+            - action: input_text.set_value
+              target:
+                entity_id: '{{ repeat.item }}'
+              data:
+                value: ''
+    - variables:
+        result:
+          attempted: true
+          ok: >-
+            {{ mutation_response.status | default(0) == 200 and mutation_response.content is mapping
+               and mutation_response.content.get('ok') is true
+               and mutation_response.content.get('request_id') == gallery_request_id }}
+          not_dispatched: >-
+            {{ mutation_response.status | default(0) == 200 and mutation_response.content is mapping
+               and mutation_response.content.get('ok') is false
+               and mutation_response.content.get('not_dispatched') is true
+               and mutation_response.content.get('request_id') == gallery_request_id }}
+    - stop: Return the attempted gallery operation
+      response_variable: result
+automation:
+- id: voice_family_photos_projector
+  alias: Голос — фотографии на проекторе
+  triggers:
+  - trigger: conversation
+    command:
+    - (включи|запусти|покажи|поставь) [на проекторе] [наши|семейные] (фотографии|фотки|фотогалерею) [на проекторе]
+    - (фотографии|фотогалерея|наши фотографии) на проекторе
+  actions:
+  - action: script.turn_on
+    target:
+      entity_id: script.family_photos_projector
+  - set_conversation_response: Проверяю фотографии и готовлю показ на проекторе.
+  mode: single
+- id: voice_family_photos_next
+  alias: Голос — следующая фотография
+  triggers:
+  - trigger: conversation
+    command:
+    - '[покажи|включи] следующ(ая|ую) (фотография|фотографию|фотку) [на проекторе]'
+  actions:
+  - action: script.projector_gallery_next
+  mode: single
+- id: voice_family_photos_previous
+  alias: Голос — предыдущая фотография
+  triggers:
+  - trigger: conversation
+    command:
+    - '[покажи|включи] предыдущ(ая|ую) (фотография|фотографию|фотку) [на проекторе]'
+  actions:
+  - action: script.projector_gallery_previous
+  mode: single
+- id: voice_family_photos_stop
+  alias: Голос — остановить фотографии
+  triggers:
+  - trigger: conversation
+    command:
+    - (останови|выключи) (фотографии|фотогалерею) [на проекторе]
+  actions:
+  - action: script.projector_gallery_stop
+  mode: single
+yandex_smart_home:
+  entity_config:
+    script.family_photos_projector:
+      name: Фотографии на проекторе
+      room: Гостиная
+      turn_off:
+        action: script.projector_gallery_stop
+    script.projector_gallery_next:
+      name: Следующая фотография
+      room: Гостиная
+    script.projector_gallery_previous:
+      name: Предыдущая фотография
+      room: Гостиная
+    script.projector_gallery_stop:
+      name: Остановить фотографии на проекторе
+      room: Гостиная

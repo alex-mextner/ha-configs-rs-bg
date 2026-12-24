@@ -1437,14 +1437,130 @@ class UniversalRemoteNativeDispatchTests(fixture.UniversalRemoteFixture):
         await self.scripts["kodi_play_next_episode"].async_run({}, context=Context())
         calls = self.appliance_calls()
         self.assertEqual(
-            [data["method"] for _, data in calls],
+            [action for action, _ in calls],
             [
-                "VideoLibrary.GetInProgressTVShows",
-                "VideoLibrary.GetEpisodes",
-                "Player.Open",
+                "kodi.call_method",
+                "kodi.call_method",
+                "rest_command.host_native_video_episode",
             ],
         )
-        self.assertEqual(calls[-1][1]["item"], {"episodeid": 7})
+        self.assertEqual(
+            [data["method"] for _, data in calls[:2]],
+            ["VideoLibrary.GetInProgressTVShows", "VideoLibrary.GetEpisodes"],
+        )
+        lease = self.native_video_request[0]
+        self.assertEqual(calls[-1][1], {"lease": lease, "episodeid": 7})
+        self.assertEqual(self.native_video_mutations, [calls[-1]])
+        self.assertEqual(
+            [
+                (action, data)
+                for action, data in self.calls
+                if action in fixture.NATIVE_VIDEO_ADMISSION
+            ],
+            [
+                ("rest_command.host_native_video_begin", {"kind": "episode"}),
+                (
+                    "rest_command.host_native_video_check",
+                    {"kind": "episode", "lease": lease},
+                ),
+            ],
+        )
+
+    async def test_episode_helper_rejects_stale_passed_lease_without_new_admission(
+        self,
+    ) -> None:
+        self.reset(("projector", "off", "off"))
+        self.set_power_pair("off", "on")
+        admission = self.native_video_response(
+            "rest_command.host_native_video_begin", {"kind": "episode"}
+        )
+        lease = admission["content"]["lease"]
+        self.native_video_request = None
+        await self.scripts["kodi_play_next_episode"].async_run(
+            {"lease": lease}, context=Context()
+        )
+        self.assertEqual(
+            [
+                (action, data)
+                for action, data in self.calls
+                if action in fixture.NATIVE_VIDEO_ADMISSION
+            ],
+            [
+                (
+                    "rest_command.host_native_video_check",
+                    {"kind": "episode", "lease": lease},
+                )
+            ],
+        )
+        self.assertFalse(self.appliance_calls())
+        self.assertFalse(self.native_video_mutations)
+
+    async def test_episode_final_actor_rechecks_power_and_the_exact_lease_after_lookup(
+        self,
+    ) -> None:
+        for revoked in ("power", "lease"):
+            with self.subTest(revoked=revoked):
+                self.reset(("projector", "off", "off"))
+                self.set_power_pair("off", "on")
+                self.kodi_responses = {
+                    "VideoLibrary.GetInProgressTVShows": {"tvshows": [{"tvshowid": 3}]},
+                    "VideoLibrary.GetEpisodes": {
+                        "episodes": [{"episodeid": 7, "playcount": 0}]
+                    },
+                }
+                accepted = []
+
+                async def lookup(call, *, accepted=accepted, revoked=revoked) -> dict:
+                    result = await self.capture(call)
+                    if call.data.get("method") == "VideoLibrary.GetEpisodes":
+                        accepted.append(self.native_video_request[0])
+                        if revoked == "lease":
+                            self.native_video_request = None
+                        else:
+                            self.set_power_pair(
+                                "off",
+                                "off",
+                                power_intent_revision="projector:1",
+                                last_power_intent=False,
+                            )
+                    return result
+
+                self.hass.services.async_register(
+                    "kodi",
+                    "call_method",
+                    lookup,
+                    supports_response=SupportsResponse.OPTIONAL,
+                )
+                await self.scripts["kodi_play_next_episode"].async_run(
+                    {}, context=Context()
+                )
+                self.assertFalse(self.native_video_mutations)
+                self.assertEqual(
+                    [
+                        data["method"]
+                        for action, data in self.appliance_calls()
+                        if action == "kodi.call_method"
+                    ],
+                    ["VideoLibrary.GetInProgressTVShows", "VideoLibrary.GetEpisodes"],
+                )
+                self.assertEqual(
+                    sum(
+                        action == "rest_command.host_native_video_begin"
+                        for action, _ in self.calls
+                    ),
+                    1,
+                )
+                attempts = [
+                    data
+                    for action, data in self.calls
+                    if action == "rest_command.host_native_video_episode"
+                ]
+                self.assertEqual(
+                    attempts,
+                    []
+                    if revoked == "power"
+                    else [{"lease": accepted[0], "episodeid": 7}],
+                )
 
     async def test_kodi_text_bridge_response_round_trips_to_the_caller(self) -> None:
         self.reset(("projector", "off", "off"))

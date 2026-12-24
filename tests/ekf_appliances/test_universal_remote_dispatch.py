@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Execute the living-room remote package against real HA script/template helpers."""
 
 from __future__ import annotations
@@ -759,61 +760,7 @@ class UniversalRemoteDispatchTests(fixture.UniversalRemoteFixture):
                     patch.object(self.controller, "async_mirror", delayed_mirror),
                     patch.object(self.controller, "async_prepare", after_prepare),
                 ):
-                    if button in ("channel_up", "channel_down"):
-                        await self.scripts["remote_ac_temperature"].async_run(
-                            {
-                                "delta": 1 if button == "channel_up" else -1,
-                                "received_ms": pressed * 1000,
-                            },
-                            context=Context(),
-                        )
-                    elif button == "prime":
-                        await self.scripts["remote_ac_toggle"].async_run(
-                            {"received_ms": pressed * 1000}, context=Context()
-                        )
-                    elif button == "audio":
-                        station = "media_player.yandex_station_m0011hm00z86hg"
-                        self.hass.states.async_set(
-                            station,
-                            "paused",
-                            {
-                                "supported_features": 16384,
-                                "media_title": "Current item",
-                            },
-                        )
-
-                        async def resolve(_call, station=station) -> dict[str, str]:
-                            return {
-                                "owner": "speaker",
-                                "speaker_backend": "yandex",
-                                "entity_id": station,
-                            }
-
-                        self.hass.services.async_register(
-                            "script",
-                            "music_remote_resolve",
-                            resolve,
-                            supports_response=SupportsResponse.ONLY,
-                        )
-                        config = yaml.safe_load(
-                            PACKAGE.with_name("music_remote.yaml").read_text()
-                        )["script"]["music_remote_command"]
-                        music = Script(
-                            self.hass,
-                            cv.SCRIPT_SCHEMA(config["sequence"]),
-                            "music_remote_command",
-                            "script",
-                            script_mode="queued",
-                        )
-                        await music.async_run(
-                            {
-                                "command": "play_pause",
-                                "audio_received_ms": pressed * 1000,
-                            },
-                            context=Context(),
-                        )
-                    else:
-                        await self.dispatch_captured(button, pressed)
+                    await self.run_household_key(button, pressed)
                 self.assertTrue(scheduled)
                 self.assertEqual(self.appliance_calls(), [])
                 self.assertEqual(
@@ -824,6 +771,64 @@ class UniversalRemoteDispatchTests(fixture.UniversalRemoteFixture):
                     ],
                     ["projector_off"],
                 )
+
+    async def run_household_key(self, button: str, pressed: float) -> None:
+        """Run the actual household script used by the guarded dispatch regression."""
+        if button in ("channel_up", "channel_down"):
+            await self.scripts["remote_ac_temperature"].async_run(
+                {
+                    "delta": 1 if button == "channel_up" else -1,
+                    "received_ms": pressed * 1000,
+                },
+                context=Context(),
+            )
+        elif button == "prime":
+            await self.scripts["remote_ac_toggle"].async_run(
+                {"received_ms": pressed * 1000}, context=Context()
+            )
+        elif button == "audio":
+            station = "media_player.yandex_station_m0011hm00z86hg"
+            self.hass.states.async_set(
+                station,
+                "paused",
+                {
+                    "supported_features": 16384,
+                    "media_title": "Current item",
+                },
+            )
+
+            async def resolve(_call, station=station) -> dict[str, str]:
+                return {
+                    "owner": "speaker",
+                    "speaker_backend": "yandex",
+                    "entity_id": station,
+                }
+
+            self.hass.services.async_register(
+                "script",
+                "music_remote_resolve",
+                resolve,
+                supports_response=SupportsResponse.ONLY,
+            )
+            config = yaml.safe_load(PACKAGE.with_name("music_remote.yaml").read_text())[
+                "script"
+            ]["music_remote_command"]
+            music = Script(
+                self.hass,
+                cv.SCRIPT_SCHEMA(config["sequence"]),
+                "music_remote_command",
+                "script",
+                script_mode="queued",
+            )
+            await music.async_run(
+                {
+                    "command": "play_pause",
+                    "audio_received_ms": pressed * 1000,
+                },
+                context=Context(),
+            )
+        else:
+            await self.dispatch_captured(button, pressed)
 
     async def test_power_loss_while_preparation_mirrors_blocks_the_light_key(
         self,
@@ -1316,12 +1321,6 @@ class UniversalRemoteDispatchTests(fixture.UniversalRemoteFixture):
             "transmission_play_torrent",
             "script",
         )
-        for name in (
-            "host_kodi_start",
-            "host_kodi_sync_library",
-            "host_kodi_play_path",
-        ):
-            self.hass.services.async_register("rest_command", name, self.capture)
         release = asyncio.Event()
         release.set()
         pair, _ = self.install_playback_pair(release)
@@ -1334,18 +1333,43 @@ class UniversalRemoteDispatchTests(fixture.UniversalRemoteFixture):
         self.runtime.projector_shutting_down = True
         await script.async_run(data, context=Context())
         self.assertFalse(
-            any(action.startswith("rest_command.") for action, _ in self.calls)
+            any(
+                action.startswith("rest_command.")
+                for action, _ in self.appliance_calls()
+            )
         )
+        self.assertFalse(self.native_video_mutations)
+        previous_lease = self.native_video_request[0]
+        self.calls.clear()
         self.runtime.projector_shutting_down = False
         await script.async_run(data, context=Context())
+        requests = [
+            (action, payload)
+            for action, payload in self.calls
+            if action.startswith("rest_command.")
+        ]
         self.assertEqual(
-            [action for action, _ in self.calls if action.startswith("rest_command.")],
+            [action for action, _ in requests],
             [
-                "rest_command.host_kodi_start",
-                "rest_command.host_kodi_sync_library",
+                "rest_command.host_native_video_begin",
+                "rest_command.host_native_video_check",
                 "rest_command.host_kodi_play_path",
             ],
         )
+        lease = self.native_video_request[0]
+        self.assertNotEqual(lease, previous_lease)
+        self.assertEqual(requests[1][1], {"kind": "local", "lease": lease})
+        self.assertEqual(
+            requests[-1][1],
+            {
+                "lease": lease,
+                "path": "/media/Test Film",
+                "id": 17,
+                "name": "Test Film",
+                "media_type": "auto",
+            },
+        )
+        self.assertEqual(self.native_video_mutations, [requests[-1]])
 
     async def test_handled_audio_double_does_not_cue_after_projector_turns_off(
         self,
