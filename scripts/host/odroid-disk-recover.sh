@@ -19,8 +19,9 @@
 # Per disk: wait up to WAIT_SEC for /dev/disk/by-uuid/<uuid>, let the boot transaction
 # finish, then check every listed unit. Active: fine. A job already on it (the chain's own
 # start, still queued or activating): wait for that job. Down with no job: the chain missed
-# it - start it, log a warning and report it. On a normal boot everything is active and the
-# run changes nothing, so it is safe to re-run any time (`systemctl start
+# it - start it, log a warning and report it. A failed start is judged only after the unit
+# had RESTART_WAIT_SEC to come up through its own Restart=. On a normal boot everything is
+# active and the run changes nothing, so it is safe to re-run any time (`systemctl start
 # odroid-disk-recover`). A disk that never appears, a unit that will not start, or an alert
 # that cannot be delivered: logged at err, exit 1 (the unit then shows in `systemctl --failed`).
 #
@@ -32,7 +33,9 @@
 # Env (tests and drills):
 #   WD500_UUID      filesystem UUID to wait for
 #   WAIT_SEC        how long to wait for a disk                (default: 900)
-#   POLL_SEC        seconds between checks for a missing disk  (default: 5)
+#   POLL_SEC        seconds between checks for a missing disk
+#                   or a restarting unit                       (default: 5)
+#   RESTART_WAIT_SEC  shared wait for Restart= after failed starts (default: 600)
 #   SETTLE_SEC      max wait for the boot transaction to end   (default: 600)
 #   START_TIMEOUT_SEC  per-client start wait, seconds          (default: 600)
 #   START_BUDGET_SEC   shared start-wait budget, seconds       (default: 900)
@@ -82,6 +85,9 @@ trap 'odroid_log_finish' EXIT
 WD500_UUID="${WD500_UUID:-83c5bd3c-2cfa-494e-b0a5-17d3c92d0925}"
 WAIT_SEC="${WAIT_SEC:-900}"
 POLL_SEC="${POLL_SEC:-5}"
+# Covers ha-compose's longest retry delay (RestartMaxDelaySec, 5 min) plus a whole start
+# (TimeoutStartSec, 300 s); longer would only delay the alert for a unit that is down.
+RESTART_WAIT_SEC="${RESTART_WAIT_SEC:-600}"
 SETTLE_SEC="${SETTLE_SEC:-600}"
 START_TIMEOUT_SEC="${START_TIMEOUT_SEC:-600}"
 START_BUDGET_SEC="${START_BUDGET_SEC:-900}"
@@ -191,7 +197,7 @@ fi
 
 # Positive, bounded decimal integers keep timeout=0 from disabling protection and
 # avoid shell-arithmetic overflow. The shared clock starts at the first real start.
-for odroid_budget_name in POLL_SEC SETTLE_SEC START_TIMEOUT_SEC START_BUDGET_SEC; do
+for odroid_budget_name in POLL_SEC SETTLE_SEC RESTART_WAIT_SEC START_TIMEOUT_SEC START_BUDGET_SEC; do
   odroid_budget_value=${!odroid_budget_name}
   if [[ ! $odroid_budget_value =~ ^[1-9][0-9]{0,4}$ ]] || ((odroid_budget_value > 86400)); then
     err "$odroid_budget_name must be an integer from 1 to 86400"
@@ -214,6 +220,7 @@ budget_exhausted=() # no start requested because the shared deadline was reached
 deferred=() # administrator stop or another non-start job is left intact
 missing=()  # "<disk> (<uuid>)" that never appeared
 unstarted=() # units left down because their disk is missing
+declare -A missed=() # unit -> state, for units that had no job when this run started them
 
 declare -A uuid_of=([wd500]="$WD500_UUID")
 # units_of <disk> <array name>: fills the named array with the units that live on <disk>.
@@ -333,6 +340,7 @@ recover() {
         started+=("$unit")
         continue
       fi
+      missed[$unit]=$state
       if start_unit "$unit"; then
         warn "started $unit ($disk) — it was $state with no job, the disk's unit chain missed it"
         started+=("$unit")
@@ -344,10 +352,50 @@ recover() {
       budget) budget_exhausted+=("$unit") ;;
       deferred) deferred+=("$unit") ;;
       *)
-        err "could not start $unit ($disk), it was $state: journalctl -u '$unit'"
+        warn "start of $unit ($disk) failed, it was $state"
         failed+=("$unit")
         ;;
     esac
+  done
+}
+
+# A failed start job is not the unit's last word while its Restart= is still at it: a boot's
+# first ha-compose job can fail and a retry bring the unit up a minute later. Watches all of
+# `failed` in one shared window and keeps there only what stays down. It only looks: nothing
+# is started or stopped, so an administrator's stop is never undone.
+await_restarts() {
+  local unit jobs state step waited=0
+  local -a watching=("${failed[@]}") left
+  failed=()
+  while :; do
+    left=()
+    for unit in "${watching[@]}"; do
+      # Jobs first: one that runs and ends between the two reads shows up in the state.
+      jobs=$(systemctl list-jobs --no-legend --plain "$unit")
+      state=$(systemctl is-active "$unit")
+      if [[ $state == active || $state == reloading ]]; then
+        info "$unit came up after a failed start"
+        if [[ -n ${missed[$unit]:-} ]]; then
+          warn "started $unit — it was ${missed[$unit]} with no job, the disk's unit chain missed it"
+          started+=("$unit")
+        fi
+      # activating includes the auto-restart delay; deactivating, a failed retry's cleanup.
+      elif [[ -z $jobs && $state != activating && $state != deactivating ]]; then
+        err "could not start $unit, it is $state: journalctl -u '$unit'"
+        failed+=("$unit")
+      elif ((waited >= RESTART_WAIT_SEC)); then
+        err "could not start $unit, it is still $state after ${RESTART_WAIT_SEC}s: journalctl -u '$unit'"
+        failed+=("$unit")
+      else
+        left+=("$unit")
+      fi
+    done
+    ((${#left[@]} > 0)) || break
+    watching=("${left[@]}")
+    step=$POLL_SEC
+    ((step > RESTART_WAIT_SEC - waited)) && step=$((RESTART_WAIT_SEC - waited))
+    sleep "$step"
+    waited=$((waited + step))
   done
 }
 
@@ -385,6 +433,8 @@ for disk in "${pending[@]}"; do
   unstarted+=("${down[@]}")
   err "$disk never appeared: no /dev/disk/by-uuid/${uuid_of[$disk]} after ${waited}s"
 done
+
+((${#failed[@]} == 0)) || await_restarts
 
 incomplete=$((${#failed[@]} + ${#timed_out[@]} + ${#budget_exhausted[@]} + ${#deferred[@]}))
 if ((${#missing[@]} == 0 && incomplete == 0 && ${#started[@]} == 0)); then

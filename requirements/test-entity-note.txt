@@ -13,5 +13,11 @@ home-assistant-intents==2026.8.28
 ha-ffmpeg==3.2.2
 mutagen==1.48.1
 
+# The bluetooth libraries at the versions that release's integration manifest names.
+# Unpinned, habluetooth 10 is installed, which lacks the adapter-recovery helper that
+# the test plugin patches, and every test errors during setup.
+habluetooth==6.26.11
+bluetooth-auto-recovery==1.6.4
+
 # Standalone Atom compatibility tests import the parser directly.
 defusedxml==0.7.1

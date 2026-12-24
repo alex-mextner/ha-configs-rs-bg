@@ -80,6 +80,14 @@ integers from 0 through 86400; zero performs an immediate disk check. `POLL_SEC`
 and `SETTLE_SEC` accept 1 through 86400. The final poll is capped by the remaining
 discovery budget. Invalid values fail before service or alert operations.
 
+A failed start is not judged at once: the unit's own `Restart=` may still bring
+it up. After the recovery pass the guard watches every such unit in one shared
+window of `RESTART_WAIT_SEC=600` seconds (1 through 86400). A unit which comes up
+is not reported as failed; one which settles down, or is still activating when
+the window closes, is. The watch starts and stops nothing. A unit which stayed
+down because its dependency was still retrying is reported, not started again
+([#196](https://github.com/alex-mextner/ha-configs-rs-bg/issues/196)).
+
 Start and joined-start clients have two additional bounds: `START_TIMEOUT_SEC=600`
 per call and `START_BUDGET_SEC=900` shared across calls. Both accept decimal
 integers from 1 through 86400. The shared clock uses Linux `/proc/uptime`, so
@@ -167,15 +175,10 @@ original 35-case coverage stays intact alongside the eleven new regressions.
 
 Earlier work remains explicitly outstanding:
 
-- [ExpenseSyncBot #254](https://github.com/ULTRA-BOTS/ExpenseSyncBot/issues/254)
-  tracks the guard retaining a failed result when a service's own restart policy
-  subsequently recovers it.
-- [ExpenseSyncBot PR #256](https://github.com/ULTRA-BOTS/ExpenseSyncBot/pull/256)
-  proposes a bounded `Restart=` wait. Its reported 43-case suite is a different,
-  unmerged candidate, not the deployed 35-case revision relocated here.
 - [ExpenseSyncBot #255](https://github.com/ULTRA-BOTS/ExpenseSyncBot/issues/255)
   tracks retrying a dependent unit after its dependency recovers.
 
-These links preserve unfinished work; this migration does not close those issues
-or claim their fixes are deployed. Continue any future recovery changes here,
-porting and reviewing the relevant cases before changing the installed script.
+The bounded `Restart=` wait asked for in
+[ExpenseSyncBot #254](https://github.com/ULTRA-BOTS/ExpenseSyncBot/issues/254)
+is implemented here as described above. Continue any future recovery changes
+here, porting and reviewing the relevant cases before changing the installed script.

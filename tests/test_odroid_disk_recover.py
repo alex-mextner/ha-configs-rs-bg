@@ -85,6 +85,16 @@ SLEEP_STUB = r"""#!/usr/bin/env bash
 n=$(( $(cat "$FIX/sleeps" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FIX/sleeps"
 if [ -n "$APPEAR_AFTER" ] && [ "$n" -ge "$APPEAR_AFTER" ]; then touch "$BY_UUID_DIR/$APPEAR_UUID"; fi
+# Units move on while the guard sleeps; an empty job file ends the unit's job.
+for f in "$FIX/later-state/$n."*; do
+  [ -f "$f" ] && cat "$f" > "$FIX/units/${f#"$FIX/later-state/$n."}"
+done
+for f in "$FIX/later-job/$n."*; do
+  [ -f "$f" ] || continue
+  u=${f#"$FIX/later-job/$n."}
+  if [ -s "$f" ]; then cat "$f" > "$FIX/jobs/$u"; else rm -f "$FIX/jobs/$u"; fi
+done
+exit 0
 """
 
 CURL_STUB = r"""#!/usr/bin/env bash
@@ -157,6 +167,9 @@ class Scenario:
     start_delays: Mapping[str, int] = field(default_factory=dict)
     after_start_states: Mapping[str, str] = field(default_factory=dict)
     after_start_jobs: Mapping[str, str] = field(default_factory=dict)
+    later_states: Mapping[int, Mapping[str, str]] = field(default_factory=dict)
+    later_jobs: Mapping[int, Mapping[str, str]] = field(default_factory=dict)
+    restart_wait_sec: int = 20
     start_timeout_sec: str = "600"
     start_budget_sec: str = "900"
     process_timeout: int = 20
@@ -246,6 +259,18 @@ def _write_post_start_fixture(root: Path, scenario: Scenario) -> None:
             )
 
 
+def _write_later_fixture(root: Path, scenario: Scenario) -> None:
+    for category, steps in (
+        ("later-state", scenario.later_states),
+        ("later-job", scenario.later_jobs),
+    ):
+        for sleep_number, outcomes in steps.items():
+            for unit, outcome in outcomes.items():
+                (root / "fixtures" / category / f"{sleep_number}.{unit}").write_text(
+                    f"{outcome}\n" if outcome else "", encoding="utf-8"
+                )
+
+
 def _make_fixture(root: Path, scenario: Scenario) -> None:
     for relative in (
         "bin",
@@ -262,6 +287,8 @@ def _make_fixture(root: Path, scenario: Scenario) -> None:
         "fixtures/start-delay",
         "fixtures/after-start-state",
         "fixtures/after-start-job",
+        "fixtures/later-state",
+        "fixtures/later-job",
     ):
         (root / relative).mkdir()
     for name, content in (
@@ -299,6 +326,7 @@ def _make_fixture(root: Path, scenario: Scenario) -> None:
     for unit, delay in scenario.start_delays.items():
         (root / "fixtures/start-delay" / unit).write_text(str(delay), encoding="utf-8")
     _write_post_start_fixture(root, scenario)
+    _write_later_fixture(root, scenario)
     (root / "alert.env").write_text(scenario.alert_env, encoding="utf-8")
     (root / "fixtures/block-client.py").write_text(BLOCKING_CLIENT, encoding="utf-8")
 
@@ -316,6 +344,7 @@ def _environment(root: Path, scenario: Scenario) -> dict[str, str]:
         "TEST_PYTHON": sys.executable,
         "WAIT_SEC": str(scenario.wait_sec),
         "POLL_SEC": str(scenario.poll_sec),
+        "RESTART_WAIT_SEC": str(scenario.restart_wait_sec),
         "SETTLE_DELAY": str(scenario.settle_delay) if scenario.settle_delay else "",
         "SETTLE_SEC": str(scenario.settle_sec),
         "ALERT_ENV_FILE": str(root / "alert.env"),
@@ -948,12 +977,16 @@ class DiskRecoveryTests(unittest.TestCase):
         for name, values, minimum in (
             ("POLL_SEC", (0, -1, 86401), 1),
             ("SETTLE_SEC", (0, -1, 86401), 1),
+            ("RESTART_WAIT_SEC", (0, -1, 86401), 1),
             ("WAIT_SEC", (-1, 86401), 0),
         ):
             for value in values:
                 with self.subTest(name=name, value=value):
                     result = _run(
                         Scenario(
+                            restart_wait_sec=value
+                            if name == "RESTART_WAIT_SEC"
+                            else 20,
                             poll_sec=value if name == "POLL_SEC" else 5,
                             settle_sec=value if name == "SETTLE_SEC" else 600,
                             wait_sec=value if name == "WAIT_SEC" else 20,
@@ -991,6 +1024,96 @@ class DiskRecoveryTests(unittest.TestCase):
             result.stderr, r"ha-compose[.]service start timed out after [12]s"
         )
         self.assertLess(result.elapsed, 6)
+
+    def test_failed_start_recovered_by_restart_policy_is_not_reported(self) -> None:
+        # The 2026-12-22 boot: the joined job failed, Restart= had the unit up later.
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={HA_COMPOSE: "activating"},
+                failing=(HA_COMPOSE,),
+                later_states={
+                    1: {HA_COMPOSE: "deactivating"},
+                    2: {HA_COMPOSE: "activating"},
+                    3: {HA_COMPOSE: "active"},
+                },
+            )
+        )
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual(result.telegram, [])
+        self.assertEqual(result.start_calls, [HA_COMPOSE])
+        self.assertEqual(result.sleeps, 3)
+
+    def test_retries_that_end_down_are_reported_once_they_settle(self) -> None:
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={HA_COMPOSE: "activating"},
+                failing=(HA_COMPOSE,),
+                later_states={2: {HA_COMPOSE: "failed"}},
+            )
+        )
+        self.assertEqual(result.status, 1)
+        self.assertEqual(result.sleeps, 2)
+        self.assertIn(
+            f"would not start after the disk appeared: {HA_COMPOSE}",
+            result.telegram[0],
+        )
+
+    def test_restart_wait_is_bounded_and_shared_by_all_failed_units(self) -> None:
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={
+                    DOCKER: "activating",
+                    HA_COMPOSE: "activating",
+                    SWAP: "inactive",
+                },
+                failing=(DOCKER, HA_COMPOSE),
+                restart_wait_sec=12,
+            )
+        )
+        self.assertEqual(result.status, 1)
+        # 5 + 5 + 2 seconds once, not once per unit.
+        self.assertEqual(result.sleeps, 3)
+        self.assertEqual(result.start_calls, [DOCKER, HA_COMPOSE, SWAP])
+        self.assertIn(
+            f"would not start after the disk appeared: {DOCKER} {HA_COMPOSE}",
+            result.telegram[0],
+        )
+        self.assertIn("still activating after 12s", result.stderr)
+
+    def test_missed_unit_brought_up_by_restart_is_reported_as_started(self) -> None:
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={DOCKER: "inactive"},
+                failing=(DOCKER,),
+                after_start_states={DOCKER: "activating"},
+                later_states={1: {DOCKER: "active"}},
+            )
+        )
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual(result.start_calls, [DOCKER])
+        self.assertEqual(len(result.telegram), 1)
+        self.assertIn(f"started them: {DOCKER}", result.telegram[0])
+        self.assertNotIn("would not start", result.telegram[0])
+
+    def test_queued_retry_job_is_waited_for(self) -> None:
+        result = _run(
+            Scenario(
+                present=(WD500,),
+                units={HA_COMPOSE: "activating"},
+                failing=(HA_COMPOSE,),
+                after_start_states={HA_COMPOSE: "failed"},
+                after_start_jobs={HA_COMPOSE: "start"},
+                later_states={2: {HA_COMPOSE: "active"}},
+                later_jobs={2: {HA_COMPOSE: ""}},
+            )
+        )
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual(result.telegram, [])
+        self.assertEqual(result.sleeps, 2)
 
     def test_completed_observed_stop_does_not_restart_through_dependent(self) -> None:
         base = Scenario(
