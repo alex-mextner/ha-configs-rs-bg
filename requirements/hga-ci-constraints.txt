@@ -2,3 +2,7 @@
 # LangChain Core 1.9 auto-generates message IDs and breaks those legacy fixtures.
 # Compatibility repair: https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/239
 langchain-core==1.8.5
+# The bluetooth libraries at the versions HA 2026.11.0's integration manifest names.
+# habluetooth 10 lacks the adapter-recovery helper the test plugin patches.
+habluetooth==7.1.2
+bluetooth-auto-recovery==1.6.4
