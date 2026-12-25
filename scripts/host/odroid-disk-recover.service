@@ -3,7 +3,11 @@
 # Installation and operation: docs/odroid-disk-recovery.md.
 #
 # No dependency on the WD500 mount: the run matters exactly when that disk is missing.
-# Type=exec so boot does not wait for the up-to-15-minute watch.
+# Type=exec so boot does not wait for the watch: its worst case is the disk wait
+# (WAIT_SEC) plus the boot settle (SETTLE_SEC), the bounded start budget
+# (START_BUDGET_SEC) and the Restart= retry waits - one wait window per hold
+# round (RESTART_WAIT_SEC + POLL_SEC each), the watched-round ones capped by
+# WATCHED_HOLD_ROUNDS (docs/odroid-disk-recovery.md).
 [Unit]
 Description=Recover local WD500 runtime units after late disk arrival
 Documentation=https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/blob/main/docs/odroid-disk-recovery.md
