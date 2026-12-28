@@ -26,7 +26,10 @@ def _require_cast_body(*, condition: bool) -> None:
 
 
 def _read_cast_body(
-    handler: BaseHTTPRequestHandler, error_type: type[Exception]
+    handler: BaseHTTPRequestHandler,
+    error_type: type[Exception],
+    *,
+    message: str = "invalid_cast_body",
 ) -> dict[str, Any]:
     try:
         length = int(handler.headers.get("Content-Length", "0"))
@@ -40,7 +43,6 @@ def _read_cast_body(
         value = json.loads(raw)
         _require_cast_body(condition=isinstance(value, dict))
     except (ValueError, TypeError, OSError) as error:
-        message = "invalid_cast_body"
         raise error_type(message) from error
     return value
 
@@ -92,6 +94,12 @@ def _dispatch(
     query: str,
 ) -> tuple[int, str | None]:
     """Preserve core route responses and bound only the new media protocols."""
+    if route_key == ("POST", "/media/ambient/order"):
+        body = _read_cast_body(
+            handler, host["InvalidInput"], message="invalid_ambient_body"
+        )
+        _send_result(handler, route_key, route(body))
+        return 200, None
     response = host.get("_route_response")
     if response is not None and not route_key[1].startswith(
         ("/kodi/cast", "/kodi/airplay")

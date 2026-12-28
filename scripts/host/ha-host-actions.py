@@ -51,6 +51,7 @@ def _bootstrap_host_modules() -> None:
     ](
         __file__,
         (
+            "ha_host_ambient_media",
             "ha_host_dnsmasq",
             "ha_host_fireplace",
             "ha_host_media",
@@ -63,6 +64,7 @@ def _bootstrap_host_modules() -> None:
 
 _bootstrap_host_modules()
 
+import ha_host_ambient_media as _ambient  # noqa: E402 - verified isolated bundle
 import ha_host_dnsmasq as _dhcp  # noqa: E402 - verified isolated bundle
 import ha_host_fireplace as _fireplace_http  # noqa: E402 - verified isolated bundle
 import ha_host_http as _http  # noqa: E402 - verified isolated bundle
@@ -2246,6 +2248,15 @@ def network_update(_payload: dict[str, Any]) -> dict[str, Any]:
         _update_lock.release()
 
 
+def ambient_media_order(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compute the shared playback order without touching media or devices."""
+    try:
+        return _ambient.order_request(payload)
+    except (ValueError, TypeError) as error:
+        message = "invalid_ambient_order"
+        raise InvalidInput(message) from error
+
+
 _fireplace_endpoints = _fireplace_http.FireplaceEndpoints(
     kodi_jsonrpc, CONFIG_DIR, InvalidInput, audit=_audit
 )
@@ -2254,6 +2265,7 @@ kodi_fireplace_status = _fireplace_endpoints.status
 kodi_youtube_manifest = _fireplace_endpoints.manifest
 
 ROUTES = {
+    ("POST", "/media/ambient/order"): ambient_media_order,
     ("GET", "/kodi/youtube/manifest"): kodi_youtube_manifest,
     ("GET", "/kodi/fireplace"): kodi_fireplace_status,
     ("POST", "/kodi/fireplace"): kodi_fireplace,
@@ -2286,6 +2298,7 @@ ROUTES = {
 }
 
 BODY_ROUTES = {
+    ("POST", "/media/ambient/order"),
     ("POST", "/kodi/fireplace"),
     ("POST", "/network/update"),
     ("POST", "/kodi/text-input"),
