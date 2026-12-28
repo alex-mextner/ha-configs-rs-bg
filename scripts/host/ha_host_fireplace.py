@@ -205,6 +205,8 @@ class FireplaceEndpoints:
             self._validate_request(payload)
             controller = self.controller()
             return getattr(controller, action)(payload.get("request_id"))
+        if action == "status" and set(payload) == {"action"}:
+            return self.controller().fresh_status()
         if action == "stop" and set(payload) == {"action"}:
             return self.controller().stop()
         if action in {"favorite", "exclude", "normal"}:

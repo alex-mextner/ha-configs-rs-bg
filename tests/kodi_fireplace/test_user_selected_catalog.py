@@ -88,7 +88,9 @@ class UserSelectedCatalogTests(fixtures.FixtureBase):
         source["selectable"] = False
         self.assertFalse(policy.admitted(source))
 
-    def test_references_get_first_turn_without_starving_unseen_recordings(self) -> None:
+    def test_reference_boost_keeps_one_cycle_without_starving_unseen_recordings(
+        self,
+    ) -> None:
         sources = [approved_source(self.root, "verified-a")]
         sources.extend(
             owner_selected(approved_source(self.root, f"reference-{index}"))
@@ -96,7 +98,10 @@ class UserSelectedCatalogTests(fixtures.FixtureBase):
         )
         sources.append(approved_source(self.root, "verified-b"))
         controller = self.make(sources)
-        chosen = [controller.start(f"turn-{index}")["source_id"] for index in range(5)]
+        chosen = [controller.start("turn-0")["source_id"]]
+        chosen.extend(
+            controller.next(f"turn-{index}")["source_id"] for index in range(1, 5)
+        )
         self.assertEqual(set(chosen[:3]), {f"reference-{index}" for index in range(3)})
         self.assertEqual(set(chosen), {source["id"] for source in sources})
         self.assertEqual(len(chosen), len(set(chosen)))
