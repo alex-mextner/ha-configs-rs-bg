@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Native Kodi callbacks; no source discovery, playback control, or polling."""
 # ruff: noqa: INP001, N802
 # Kodi loads this entry point directly and requires its camelCase callbacks.
@@ -8,8 +9,10 @@ import hashlib
 import http.client
 import json
 import logging
+import math
 import os
 import queue
+import re
 import tempfile
 import threading
 import time
@@ -134,6 +137,88 @@ class PlaybackEvents(xbmc.Player):
             self._emit("speed")
 
 
+READINESS_MAX_BYTES = 1024
+NOTIFICATION_MAX_BYTES = 256
+READINESS_MAX_SECONDS = 10.0
+
+
+class ListenerReadiness(xbmc.Monitor):
+    """Answer host challenges only after the native Player has been registered."""
+
+    def __init__(self, config: Path, emit: Callable[[dict[str, Any]], None]) -> None:
+        """Register notifications after the playback callbacks already exist."""
+        super().__init__()
+        self.config, self.emit = config, emit
+        self.listener_id = uuid4().hex
+
+    def announce(self, challenge: str | None = None) -> None:
+        """Answer a live probe once at startup or on a native notification."""
+        try:
+            path = self.config / "fireplace-listener-challenge.json"
+            with path.open() as stream:
+                raw = stream.read(READINESS_MAX_BYTES + 1)
+            if len(raw) > READINESS_MAX_BYTES:
+                return
+            value = json.loads(raw)
+            if not isinstance(value, dict) or set(value) != {
+                "version",
+                "challenge",
+                "issued_monotonic",
+                "deadline_monotonic",
+            }:
+                return
+            token = value["challenge"]
+            issued, end = value["issued_monotonic"], value["deadline_monotonic"]
+            if (
+                type(value["version"]) is not int
+                or value["version"] != 1
+                or not isinstance(token, str)
+                or re.fullmatch(r"[0-9a-f]{32}", token) is None
+                or (challenge is not None and token != challenge)
+                or type(issued) not in {int, float}
+                or type(end) not in {int, float}
+                or not math.isfinite(issued)
+                or not math.isfinite(end)
+                or not issued <= time.monotonic() < end
+                or not 0 < end - issued <= READINESS_MAX_SECONDS
+            ):
+                return
+            self.emit(
+                {
+                    "action": "listener_ready",
+                    "challenge": token,
+                    "listener_id": self.listener_id,
+                }
+            )
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError):
+            logging.getLogger("fireplace-events").warning(
+                "listener challenge unavailable"
+            )
+
+    def onNotification(self, sender: str, method: str, data: str) -> None:
+        """Receive only the fixed host event, never a caller-provided path."""
+        if sender != "ha-fireplace-host" or method != "Other.listener-ready":
+            return
+        try:
+            if not isinstance(data, str) or len(data) > NOTIFICATION_MAX_BYTES:
+                return
+            payload = json.loads(data)
+            if (
+                not isinstance(payload, dict)
+                or set(payload) != {"challenge"}
+                or not isinstance(payload["challenge"], str)
+                or re.fullmatch(r"[0-9a-f]{32}", payload["challenge"]) is None
+            ):
+                return
+            self.announce(payload["challenge"])
+        except (ValueError, TypeError):
+            logging.getLogger("fireplace-events").warning(
+                "listener notification invalid"
+            )
+
+
 class Delivery:
     """Deliver to the existing host listener, without proxies or redirects."""
 
@@ -158,6 +243,7 @@ class Delivery:
             event = self.pending.get()
             if event is None:
                 return
+            event_kind = event.get("event", "listener_ready")
             connection = http.client.HTTPConnection("172.20.0.1", 8787, timeout=3)
             try:
                 token = (self.config / "token").read_text().strip()
@@ -175,12 +261,12 @@ class Delivery:
                 # Read a bounded acknowledgement; never log HTTP bodies or secrets.
                 response.read(4096)
                 self.logger.info(
-                    "event=%s outcome=http_%d", event["event"], response.status
+                    "event=%s outcome=http_%d", event_kind, response.status
                 )
             except (OSError, ValueError, http.client.HTTPException) as error:
                 self.logger.warning(
                     "event=%s outcome=unconfirmed error_class=%s",
-                    event["event"],
+                    event_kind,
                     type(error).__name__,
                 )
             finally:
@@ -211,7 +297,8 @@ def main() -> None:
     config = Path.home() / ".config/ha-host-actions"
     delivery = Delivery(config, logger)
     player = PlaybackEvents(config, delivery.send)
-    monitor = xbmc.Monitor()
+    monitor = ListenerReadiness(config, delivery.send)
+    monitor.announce()
     try:
         while not monitor.waitForAbort(60):
             # This waits for Kodi shutdown; it makes no device or playback reads.
