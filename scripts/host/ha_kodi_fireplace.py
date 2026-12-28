@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """
 Verified fireplace playback with durable, narrowly owned repeat cleanup.
 
@@ -39,6 +40,8 @@ STARTUP_ERROR_CODES = frozenset(
         "invalid_player_state",
         "invalid_repeat_state",
         "invalid_speed_state",
+        "listener_probe_busy",
+        "listener_unavailable",
         "loop_unconfirmed",
         "owner_unreadable",
         "previous_owner_pending",
@@ -103,12 +106,14 @@ class OwnedPlayback:
         poll_interval: float = 0.05,
         asset_check: Callable[[], None] | None = None,
         repeat_mode: str = "one",
+        before_repeat_migration: Callable[[float], None] | None = None,
     ) -> None:
         """Configure callbacks, budgets and any durable prior repeat lease."""
         if repeat_mode not in MODES:
             error_message = "invalid_repeat_mode"
             raise ValueError(error_message)
         self._repeat_mode = repeat_mode
+        self._before_repeat_migration = before_repeat_migration
         self.replacement_idle_repeat = None
         self._rpc_callback = rpc
         self._receipt_path = Path(receipt_path)
@@ -532,6 +537,8 @@ class OwnedPlayback:
         self, deadline: float
     ) -> tuple[None, dict[str, Any] | None]:
         """Migrate an existing repeat-one lease only on explicit replacement."""
+        if self._before_repeat_migration is not None:
+            self._before_repeat_migration(deadline)
         proof = self.stop(deadline=deadline)
         if proof.get("repeat_superseded") is True:
             return None, proof
