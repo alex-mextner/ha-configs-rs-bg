@@ -1,0 +1,29 @@
+diff --git a/tests/ekf_appliances/test_host_publication_contract.py b/tests/ekf_appliances/test_host_publication_contract.py
+index 3b0e402..52cb2a9 100644
+--- a/tests/ekf_appliances/test_host_publication_contract.py
++++ b/tests/ekf_appliances/test_host_publication_contract.py
+@@ -226,6 +226,7 @@ class HostPublicationContracts(unittest.TestCase):
+                 "ha_kodi_fireplace.py",
+                 "ha_kodi_fireplace_rotation.py",
+                 "ha_kodi_fireplace_policy.py",
++                "ha_kodi_fireplace_readiness.py",
+                 "ha_kodi_fireplace_events.py",
+                 "ha_kodi_youtube_manifest.py",
+                 "ha_kodi_youtube_resolve.py",
+diff --git a/tests/kodi_fireplace/test_phone_native_boundaries.py b/tests/kodi_fireplace/test_phone_native_boundaries.py
+index 217b1da..5126df7 100644
+--- a/tests/kodi_fireplace/test_phone_native_boundaries.py
++++ b/tests/kodi_fireplace/test_phone_native_boundaries.py
+@@ -301,7 +301,11 @@ class DirectSiblingTrustTests(unittest.TestCase):
+     def test_isolated_entry_rejects_redirected_or_writable_direct_siblings(
+         self,
+     ) -> None:
+-        for name in ("ha_kodi_fireplace_policy.py", "ha_kodi_fireplace_events.py"):
++        for name in (
++            "ha_kodi_fireplace_policy.py",
++            "ha_kodi_fireplace_events.py",
++            "ha_kodi_fireplace_readiness.py",
++        ):
+             for redirect in (False, True):
+                 with self.subTest(name=name, redirect=redirect):
+                     self._check(name, redirect)

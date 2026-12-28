@@ -1,0 +1,186 @@
+diff --git a/docs/living-room-fireplace.md b/docs/living-room-fireplace.md
+index 15b93e7..9589bfc 100644
+--- a/docs/living-room-fireplace.md
++++ b/docs/living-room-fireplace.md
+@@ -263,8 +263,12 @@ the absence of an AI label. They still require independent media verification or
+ an explicit owner selection. The current request changes playback selection for
+ these three exact references; it does not change the recorded quality evidence
+ or assert that their original tracks satisfy the strict continuous-recording
+-criteria. The durable playback attempt records `selection_basis` so operational
+-proof cannot be mistaken for content verification.
++criteria. The durable playback attempt and public playback proof expose `selection_basis`
++and the bounded `verification_status` (`approved`, `candidate`, `rejected` or
++`unknown`). Home Assistant retains both as sensor attributes; its visible action
++descriptions promise an available recording without claiming that an explicit
++owner choice passed the independent media review. Operational playback success
++therefore remains distinct from content verification.
+ 
+ A [bounded metadata and manifest check](fireplace-media/2026-12-06/youtube-reference-metadata.json)
+ used the installed, pinned SmartTube resolver in an isolated temporary home.
+diff --git a/packages/living_room_fireplace.yaml b/packages/living_room_fireplace.yaml
+index a3e0beb..52d404a 100644
+--- a/packages/living_room_fireplace.yaml
++++ b/packages/living_room_fireplace.yaml
+@@ -50,6 +50,8 @@ rest:
+           - launch_started_at
+           - source_id
+           - source_kind
++          - selection_basis
++          - verification_status
+           - title
+           - progressing
+ 
+@@ -62,7 +64,7 @@ homeassistant:
+ script:
+   living_room_fireplace:
+     alias: Камин на проекторе
+-    description: Проверяет доступность настоящей записи, включает проектор и запускает камин без зацикливания.
++    description: Проверяет доступность выбранной записи, включает проектор и запускает камин без зацикливания.
+     mode: queued
+     max: 3
+     max_exceeded: error
+@@ -92,7 +94,7 @@ script:
+              or fireplace_preflight.content.get('available') is not true
+              or fireplace_preflight.content.get('request_id') != fireplace_request.id }}
+         then:
+-          - stop: Сейчас нет другой доступной проверенной записи камина. Проектор не включён.
++          - stop: Сейчас нет другой доступной записи камина. Проектор не включён.
+             error: true
+       # Publish an existing pair after cold startup before testing its contract.
+       # A refresh does not issue a power intent; unavailable pairs still fail below.
+@@ -220,7 +222,7 @@ script:
+ 
+   living_room_fireplace_next:
+     alias: Следующий камин
+-    description: Показывает другую проверенную запись, когда камин уже включён.
++    description: Показывает другую доступную запись, когда камин уже включён.
+     icon: mdi:skip-next
+     mode: single
+     sequence:
+@@ -238,7 +240,7 @@ script:
+              or fireplace_control.content.get('progressing') is not true
+              or fireplace_control.content.get('repeat') != 'off' }}
+         then:
+-          - stop: Другой проверенный камин сейчас недоступен.
++          - stop: Другой камин сейчас недоступен.
+             error: true
+       - action: homeassistant.update_entity
+         target:
+diff --git a/scripts/host/ha_kodi_fireplace_policy.py b/scripts/host/ha_kodi_fireplace_policy.py
+index ed851fa..f2459f2 100644
+--- a/scripts/host/ha_kodi_fireplace_policy.py
++++ b/scripts/host/ha_kodi_fireplace_policy.py
+@@ -94,6 +94,17 @@ def _verified(proof: dict[str, Any]) -> bool:
+     return stamp.tzinfo is not None
+ 
+ 
++def assessment(source: dict[str, Any]) -> str:
++    """Expose a bounded media assessment independently of owner admission."""
++    proof = source.get("verification")
++    if not isinstance(proof, dict):
++        return "unknown"
++    if _verified(proof):
++        return "approved"
++    status = proof.get("status")
++    return status if status in ("candidate", "rejected") else "unknown"
++
++
+ class SourcePolicy:
+     """Persist cooldown and preferences by footage, independent of upload IDs."""
+ 
+diff --git a/scripts/host/ha_kodi_fireplace_rotation.py b/scripts/host/ha_kodi_fireplace_rotation.py
+index 59a642b..b13ba96 100644
+--- a/scripts/host/ha_kodi_fireplace_rotation.py
++++ b/scripts/host/ha_kodi_fireplace_rotation.py
+@@ -510,6 +510,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+             "error": None,
+             "source_id": None,
+             "source_kind": None,
++            "selection_basis": None,
++            "verification_status": None,
+             "request_id": None,
+             "launch_started_at": None,
+             "title": None,
+@@ -918,6 +920,18 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+                     )
+                 }
+             )
++            basis, assessment = (
++                identity.get("selection_basis"),
++                identity.get("verification_status"),
++            )
++            value["selection_basis"] = (
++                basis if basis in ("verified", "user_selected") else "unknown"
++            )
++            value["verification_status"] = (
++                assessment
++                if assessment in ("approved", "candidate", "rejected")
++                else "unknown"
++            )
+             if proof["file_matches"]:
+                 value["title"] = self._last_title or identity.get("title")
+         value["progressing"] = self._progressing(proof)
+@@ -1150,6 +1164,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+             "selection_basis": "user_selected"
+             if _policy.user_selected(source)
+             else "verified",
++            "verification_status": _policy.assessment(source),
+             "content_id": source["content_id"],
+             "duration_seconds": source["duration_seconds"],
+             "autoplay_armed": False,
+diff --git a/tests/kodi_fireplace/test_user_selected_catalog.py b/tests/kodi_fireplace/test_user_selected_catalog.py
+index f852518..b5c5508 100644
+--- a/tests/kodi_fireplace/test_user_selected_catalog.py
++++ b/tests/kodi_fireplace/test_user_selected_catalog.py
+@@ -58,7 +58,10 @@ class UserSelectedCatalogTests(fixtures.FixtureBase):
+         original = copy.deepcopy(source["verification"])
+         controller = self.make([source])
+         self.assertTrue(controller.preflight("explicit-choice")["available"])
+-        self.assertEqual(controller.start("explicit-choice")["state"], "playing")
++        proof = controller.start("explicit-choice")
++        self.assertEqual(proof["state"], "playing")
++        self.assertEqual(proof["selection_basis"], "user_selected")
++        self.assertEqual(proof["verification_status"], "rejected")
+         self.assertEqual(source["verification"], original)
+         self.assertEqual(controller._active["selection_basis"], "user_selected")
+         self.assertEqual(self.kodi.repeat, "off")
+diff --git a/tests/kodi_fireplace_ha/test_living_room_fireplace.py b/tests/kodi_fireplace_ha/test_living_room_fireplace.py
+index 7807564..cbd7ff1 100644
+--- a/tests/kodi_fireplace_ha/test_living_room_fireplace.py
++++ b/tests/kodi_fireplace_ha/test_living_room_fireplace.py
+@@ -1,3 +1,4 @@
++# Copyright (c) 2026 alex-mextner
+ """Run the actual fireplace YAML through HA Script at its power/playback boundaries."""
+ 
+ from __future__ import annotations
+@@ -700,6 +701,30 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
+         self.assertEqual(self.completed, [True])
+         self.assertEqual(self.launches()[0]["fireplace_request"]["id"], "dynamic-title")
+ 
++    async def test_owner_selected_rejected_source_keeps_truthful_public_assessment(
++        self,
++    ) -> None:
++        assessment = {
++            "selection_basis": "user_selected",
++            "verification_status": "rejected",
++        }
++        self.rest_overrides = dict(assessment)
++        self.sensor_overrides = dict(assessment)
++        await self.launch("owner-selected-reference")
++        self.assertEqual(self.completed, [True])
++        sensor = self.hass.states.get(READINESS)
++        self.assertEqual(sensor.state, "playing")
++        published = self.package["rest"][0]["sensor"][0]["json_attributes"]
++        for name, value in assessment.items():
++            self.assertIn(name, published)
++            self.assertEqual(sensor.attributes[name], value)
++        descriptions = " ".join(
++            self.package["script"][name]["description"]
++            for name in ("living_room_fireplace", "living_room_fireplace_next")
++        )
++        self.assertNotIn("проверенн", descriptions)
++        self.assertNotIn("настоящ", descriptions)
++
+     async def test_valid_rest_receipt_cannot_hide_invalid_sensor_proof(self) -> None:
+         invalid = (
+             ("request_id", "previous-command"),

@@ -1,0 +1,232 @@
+diff --git a/scripts/host/ha_kodi_fireplace_rotation.py b/scripts/host/ha_kodi_fireplace_rotation.py
+index 5247b22..3d38d20 100644
+--- a/scripts/host/ha_kodi_fireplace_rotation.py
++++ b/scripts/host/ha_kodi_fireplace_rotation.py
+@@ -113,6 +113,15 @@ def catalog(
+     return result
+ 
+ 
++class _CandidateAttempts:
++    """Retain attempted and dispatched footage across the two launch passes."""
++
++    def __init__(self) -> None:
++        """Start with no footage prepared or dispatched for this request."""
++        self.dispatched: set[str] = set()
++        self.attempted: set[str] = set()
++
++
+ class SourceUnavailableError(Exception):
+     """Preparation failed without sending a playback command."""
+ 
+@@ -1067,6 +1076,31 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         favorite = self._policy.preferences.get(content, default) == "favorite"
+         return 2.0 if favorite else 1.0
+ 
++    def _draw_cycle(self, contents: list[str]) -> list[str]:
++        """Draw the shared weighted order without reordering its result."""
++        rows = [{"content_id": content} for content in contents]
++        if self._shuffle is not None:
++            self._shuffle(rows)
++        # History only breaks exactly equal ES keys. Never sort the weighted
++        # result: doing so would erase the shared rarely-shown preference.
++        rows.sort(
++            key=lambda row: (
++                row["content_id"] in self._policy.history,
++                self._policy.history.get(row["content_id"], 0),
++            )
++        )
++        options = {"draw": self._draw} if self._draw is not None else {}
++        ranked = _ambient.weighted_order(
++            rows,
++            self._policy.shows,
++            identity=lambda row: row["content_id"],
++            multipliers={
++                content: self._content_multiplier(content) for content in contents
++            },
++            **options,
++        )
++        return [row["content_id"] for row in ranked]
++
+     def _cycle_candidates(
+         self, *, new_cycle: bool, excluded: set[str] | None = None
+     ) -> list[dict[str, Any]]:
+@@ -1079,28 +1113,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+             return []
+         remaining = [content for content in self._policy.cycle if content in groups]
+         if new_cycle or not remaining:
+-            rows = [{"content_id": content} for content in groups]
+-            if self._shuffle is not None:
+-                self._shuffle(rows)
+-            # History only breaks exactly equal ES keys. Never sort the weighted
+-            # result: doing so would erase the shared rarely-shown preference.
+-            rows.sort(
+-                key=lambda row: (
+-                    row["content_id"] in self._policy.history,
+-                    self._policy.history.get(row["content_id"], 0),
+-                )
+-            )
+-            options = {"draw": self._draw} if self._draw is not None else {}
+-            ranked = _ambient.weighted_order(
+-                rows,
+-                self._policy.shows,
+-                identity=lambda row: row["content_id"],
+-                multipliers={
+-                    content: self._content_multiplier(content) for content in groups
+-                },
+-                **options,
+-            )
+-            remaining = [row["content_id"] for row in ranked]
++            remaining = self._draw_cycle(list(groups))
+         self._check_cancelled()
+         if remaining != self._policy.cycle:
+             self._policy.replace_cycle(remaining)
+@@ -1464,6 +1477,73 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+             return local, None
+         return source, None
+ 
++    def _prepare_candidate(
++        self,
++        source: dict[str, Any],
++        request: dict[str, Any],
++        deadline: float,
++        resolve_until: float | None,
++        remaining: list[dict[str, Any]],
++    ) -> tuple[dict[str, Any] | None, bool]:
++        """Prepare one alias, preserving its queue position when intent changes."""
++        try:
++            self._prepare(source, request, deadline, resolve_until=resolve_until)
++            return self._open_owned(deadline), False
++        except SourceUnavailable as error:
++            # A pause or seek may cancel the actual local digest or resolver.
++            # That is not evidence that this recording failed.
++            self._check_cancelled()
++            resolution_timed_out = isinstance(error, SourceResolutionTimeoutError)
++            self._cancel_attempt()
++            if not any(
++                item["content_id"] == source["content_id"] for item in remaining
++            ):
++                self._policy.consume(source["content_id"])
++            return None, resolution_timed_out
++
++    def _run_candidate_pass(
++        self,
++        candidates: list[dict[str, Any]],
++        request: dict[str, Any],
++        starting: dict[str, Any],
++        deadline: float,
++        attempts: _CandidateAttempts,
++    ) -> tuple[dict[str, Any] | None, bool, bool]:
++        """Try one finite candidate list within the original launch deadline."""
++        resolution_timed_out = opened_source = False
++        for index in range(len(candidates)):
++            source = candidates[index]
++            self._check_cancelled()
++            if time.monotonic() >= deadline:
++                break
++            if source["content_id"] in attempts.dispatched or not self._policy.eligible(
++                source, cooldown=self._automatic_epoch is not None
++            ):
++                continue
++            source, resolve_until = self._preparation_slot(
++                candidates, index, attempts.dispatched, deadline
++            )
++            attempts.attempted.add(source["content_id"])
++            opened, timed_out = self._prepare_candidate(
++                source, request, deadline, resolve_until, candidates[index + 1 :]
++            )
++            resolution_timed_out |= timed_out
++            if opened is None:
++                continue
++            opened_source = True
++            attempts.dispatched.add(source["content_id"])
++            value = self._await_progress(
++                opened,
++                deadline,
++                final=not self._has_remaining_candidate(
++                    candidates[index + 1 :], attempts.dispatched
++                ),
++            )
++            if value is not None:
++                return value, resolution_timed_out, opened_source
++            self._publish(starting)
++        return None, resolution_timed_out, opened_source
++
+     def _run_candidates(
+         self,
+         candidates: list[dict[str, Any]],
+@@ -1472,62 +1552,27 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         deadline: float,
+     ) -> dict[str, Any]:
+         resolution_timed_out = opened_source = False
+-        dispatched_content, attempted_content = set(), set()
++        attempts = _CandidateAttempts()
+         candidates = list(candidates)
+         # One exhausted remainder may lead to one fresh full draw. Both passes
+         # retain the original deadline and never retry attempted footage.
+         for cycle_pass in range(2):
+-            for index in range(len(candidates)):
+-                source = candidates[index]
+-                self._check_cancelled()
+-                if time.monotonic() >= deadline:
+-                    break
+-                if source[
+-                    "content_id"
+-                ] in dispatched_content or not self._policy.eligible(
+-                    source, cooldown=self._automatic_epoch is not None
+-                ):
+-                    continue
+-                source, resolve_until = self._preparation_slot(
+-                    candidates, index, dispatched_content, deadline
+-                )
+-                attempted_content.add(source["content_id"])
+-                try:
+-                    self._prepare(
+-                        source, request, deadline, resolve_until=resolve_until
+-                    )
+-                    opened = self._open_owned(deadline)
+-                except SourceUnavailable as error:
+-                    # A pause or seek may cancel the actual local digest or
+-                    # resolver. That is not evidence that this recording failed.
+-                    self._check_cancelled()
+-                    resolution_timed_out |= isinstance(
+-                        error, SourceResolutionTimeoutError
+-                    )
+-                    self._cancel_attempt()
+-                    if not any(
+-                        item["content_id"] == source["content_id"]
+-                        for item in candidates[index + 1 :]
+-                    ):
+-                        self._policy.consume(source["content_id"])
+-                    continue
+-                opened_source = True
+-                dispatched_content.add(source["content_id"])
+-                value = self._await_progress(
+-                    opened,
+-                    deadline,
+-                    final=not self._has_remaining_candidate(
+-                        candidates[index + 1 :], dispatched_content
+-                    ),
+-                )
+-                if value is not None:
+-                    return value
+-                self._publish(starting)
++            value, timed_out, opened = self._run_candidate_pass(
++                candidates,
++                request,
++                starting,
++                deadline,
++                attempts,
++            )
++            resolution_timed_out |= timed_out
++            opened_source |= opened
++            if value is not None:
++                return value
+             self._check_cancelled()
+             if cycle_pass or time.monotonic() >= deadline:
+                 break
+             candidates = self._cycle_candidates(
+-                new_cycle=False, excluded=attempted_content
++                new_cycle=False, excluded=attempts.attempted
+             )
+             if not candidates:
+                 break

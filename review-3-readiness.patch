@@ -1,0 +1,89 @@
+diff --git a/docs/kodi-display-and-native-readiness.md b/docs/kodi-display-and-native-readiness.md
+index e34466b..017b1ac 100644
+--- a/docs/kodi-display-and-native-readiness.md
++++ b/docs/kodi-display-and-native-readiness.md
+@@ -73,7 +73,9 @@ the existing authenticated fireplace endpoint.
+ A challenge file, notification acknowledgement or old callback is not proof.
+ The bridge waits for the exact fresh listener response, retains the original
+ launch deadline, checks cancellation, and rechecks that native media did not
+-change during the wait. Existing power and media ownership guards still run
++change during the wait. A failed readiness read is a definite predispatch
++rejection, so the owner cannot misinterpret it as an uncertain media Open and
++stop the previous recording. Existing power and media ownership guards still run
+ before the one playback dispatch. Readiness never substitutes for AVStart;
+ only the actual native playback callback can arm natural continuation.
+ 
+diff --git a/scripts/host/ha_kodi_fireplace_readiness.py b/scripts/host/ha_kodi_fireplace_readiness.py
+index 6c8aea1..5add6e6 100644
+--- a/scripts/host/ha_kodi_fireplace_readiness.py
++++ b/scripts/host/ha_kodi_fireplace_readiness.py
+@@ -108,6 +108,16 @@ class NativeListenerReadiness:
+         return player["playerid"], player["type"], digest, speed
+ 
+     def prepare(self, deadline: float, check_cancelled: Callable[[], None]) -> None:
++        """Keep failed readiness reads distinct from an uncertain media Open."""
++        try:
++            self._prepare(deadline, check_cancelled)
++        except self.uncertain as error:
++            # The repeat owner reconciles uncertain Open transports. These reads
++            # happened before any Open; reconciling them could stop the old file.
++            message = "listener_unavailable"
++            raise self.rejected(message) from error
++
++    def _prepare(self, deadline: float, check_cancelled: Callable[[], None]) -> None:
+         """Use one event challenge; cold services also read it during their startup."""
+         check_cancelled()
+         native = self._native_identity(deadline)
+diff --git a/tests/kodi_fireplace/test_listener_readiness.py b/tests/kodi_fireplace/test_listener_readiness.py
+index 61cda79..3938b85 100644
+--- a/tests/kodi_fireplace/test_listener_readiness.py
++++ b/tests/kodi_fireplace/test_listener_readiness.py
+@@ -260,6 +260,48 @@ class ListenerReadinessTests(fixtures.FixtureBase):
+         self.assertEqual(self.kodi.file, initial_file)
+         self.assertEqual(self.kodi.speed, 1)
+ 
++    def test_readiness_read_timeouts_preserve_the_existing_owned_recording(
++        self,
++    ) -> None:
++        self.install_listener()
++        self.controller.start("initial-owned")
++        original_file = self.kodi.file
++        rpc = self.endpoint._readiness.rpc
++        for failed_snapshot in (1, 2):
++            with self.subTest(failed_snapshot=failed_snapshot):
++                snapshots = 0
++
++                def outage(method, params, deadline, *, fail_at=failed_snapshot) -> Any:
++                    nonlocal snapshots
++                    if method == "Player.GetActivePlayers":
++                        snapshots += 1
++                        if snapshots == fail_at:
++                            message = "rpc_transport_unconfirmed"
++                            raise self.module._fireplace_module.RpcTransportError(
++                                message
++                            )
++                    return rpc(method, params, deadline)
++
++                before = len(self.calls)
++                with (
++                    patch.object(self.endpoint._readiness, "rpc", side_effect=outage),
++                    self.assertRaises(self.module.FireplaceError),
++                ):
++                    self.controller.next(f"readiness-read-outage-{failed_snapshot}")
++                self.assertEqual(snapshots, failed_snapshot)
++                self.assertEqual(self.kodi.file, original_file)
++                self.assertEqual(self.kodi.speed, 1)
++                self.assertFalse(
++                    [
++                        method
++                        for method, _ in self.calls[before:]
++                        if method in {"Player.Open", "Player.Stop", "Player.SetRepeat"}
++                    ]
++                )
++                self.assertFalse(
++                    (self.root / "fireplace-listener-challenge.json").exists()
++                )
++
+     def test_power_revocation_after_ready_still_blocks_native_dispatch(self) -> None:
+         self.install_listener()
+         self.on_notify = lambda _params: setattr(self, "power_allowed", False)

@@ -1,0 +1,4496 @@
+diff --git a/.github/workflows/discover-fireplace-media.yml b/.github/workflows/discover-fireplace-media.yml
+index 0e56fbe..ad7a868 100644
+--- a/.github/workflows/discover-fireplace-media.yml
++++ b/.github/workflows/discover-fireplace-media.yml
+@@ -9,12 +9,18 @@ on:
+     paths:
+       - .github/workflows/discover-fireplace-media.yml
+       - scripts/ci/discover_fireplace_media.py
++      - scripts/host/ha_host_ambient_media.py
++      - scripts/host/guinea_pig_discover.py
++      - tests/fireplace_media/test_shared_discovery.py
+       - tests/fireplace_media/test_discover_fireplace_media.py
+ 
+   pull_request:
+     paths:
+       - .github/workflows/discover-fireplace-media.yml
+       - scripts/ci/discover_fireplace_media.py
++      - scripts/host/ha_host_ambient_media.py
++      - scripts/host/guinea_pig_discover.py
++      - tests/fireplace_media/test_shared_discovery.py
+       - tests/fireplace_media/test_discover_fireplace_media.py
+ 
+ permissions:
+@@ -33,7 +39,9 @@ jobs:
+         with:
+           persist-credentials: false
+       - name: Check candidate-only policy and history preservation
+-        run: python3 -m unittest discover -s tests/fireplace_media -p test_discover_fireplace_media.py -v
++        run: |
++          python3 -m unittest discover -s tests/fireplace_media -p test_discover_fireplace_media.py -v
++          python3 -m unittest discover -s tests/fireplace_media -p test_shared_discovery.py -v
+ 
+   discover:
+     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+@@ -90,9 +98,16 @@ jobs:
+           path: |
+             ${{ runner.temp }}/fireplace-discovery/fireplace-candidates.json
+             ${{ runner.temp }}/fireplace-discovery/queue-base.json
+-            ${{ runner.temp }}/fireplace-discovery/*.log
+           retention-days: 30
+           if-no-files-found: error
++      - name: Keep private discovery logs
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
++        with:
++          name: fireplace-discovery-logs-${{ github.run_id }}
++          path: /tmp/fireplace-discovery-*.log
++          retention-days: 30
++          if-no-files-found: warn
+ 
+   preserve:
+     needs: discover
+diff --git a/.github/workflows/kodi-phone-artifact.yml b/.github/workflows/kodi-phone-artifact.yml
+index 9aad8d5..c91b0e6 100644
+--- a/.github/workflows/kodi-phone-artifact.yml
++++ b/.github/workflows/kodi-phone-artifact.yml
+@@ -11,6 +11,9 @@ on:
+       - "tests/kodi_fireplace_ha/**"
+       - "requirements/kodi-phone-host.txt"
+       - "packages/living_room_fireplace.yaml"
++      - "packages/ambient_media.yaml"
++      - "scripts/ha/morskie_svinki_na_proektore.json"
++      - "tests/fireplace_media/fixtures/guinea-pig-playback-before.json"
+       - "docs/kodi-phone-*"
+   pull_request:
+     paths:
+@@ -22,6 +25,9 @@ on:
+       - "tests/kodi_fireplace_ha/**"
+       - "requirements/kodi-phone-host.txt"
+       - "packages/living_room_fireplace.yaml"
++      - "packages/ambient_media.yaml"
++      - "scripts/ha/morskie_svinki_na_proektore.json"
++      - "tests/fireplace_media/fixtures/guinea-pig-playback-before.json"
+       - "docs/kodi-phone-*"
+   workflow_dispatch:
+ 
+diff --git a/docs/ambient-media-selection.md b/docs/ambient-media-selection.md
+new file mode 100644
+index 0000000..b5f3580
+--- /dev/null
++++ b/docs/ambient-media-selection.md
+@@ -0,0 +1,213 @@
++# Shared household media selection
++
++## Source of the requirements
++
++The guinea-pig implementation was recovered from the actual home host on
++2026-12-06, rather than inferred from the fireplace implementation:
++
++- `~/.local/bin/guinea-pig-discover`, 7,743 bytes, SHA-256
++  `a741ee3b750bc620fe49deeeff4b01149ed06625abe45715ef33567dcdebc7c2`.
++- HA `script.morskie_svinki_na_proektore`, read through
++  `GET /api/config/script/config/morskie_svinki_na_proektore`.
++  Its original configuration is retained as the inert regression fixture
++  `tests/fireplace_media/fixtures/guinea-pig-playback-before.json`.
++- HA `todo.morskie_svinki` and the existing
++  `guinea_pigs_show_probe` / `guinea_pigs_show_counter` automations.
++- The enabled `guinea-pig-discover.timer`: daily at 11:23, randomized by up
++  to 20 minutes, persistent. Its oneshot service invokes
++  `guinea-pig-discover --max 2`. This schedule is unchanged.
++
++There are two related operations: ordering existing recordings and finding
++new recordings. Both now use `scripts/host/ha_host_ambient_media.py`, while
++their external service adapters and content-specific rules remain explicit.
++
++## Playback order
++
++The deployed guinea script uses Efraimidis-Spirakis sampling without
++replacement. For a recording with `n` confirmed shows:
++
++```text
++weight = 1 / (1 + n)^1.5
++key = log(U) * (1 + n)^1.5
++```
++
++Keys are sorted descending. The default nonzero uniform grid is the same as
++the original HA template: integers 1 through 99,999 divided by 100,000.
++The common function returns original items and draws once per distinct
++recording identity. Invalid identities, counts, or random draws fail closed.
++An optional positive finite preference multiplier divides the key; its default
++is one and the guinea adapter does not override it. Preference changes affect
++the probability, rather than imposing a separate sort that erases weighting.
++
++For guinea pigs, the script reads open todo items, extracts `youtube:ID`
++and `shows:N`, and asks the authenticated host's
++`POST /media/ambient/order` for that permutation. The endpoint accepts only
++a bounded list of IDs and nonnegative integer counts. It performs no network,
++player, power, todo, or persistence operations. Duplicate todo IDs appear once,
++using the largest supplied count so duplication cannot reset their history.
++
++The actual HA payload is committed in
++`scripts/ha/morskie_svinki_na_proektore.json`; its REST declaration is in
++`packages/ambient_media.yaml`. A missing or unsuccessful ordering response
++stops before the existing projector-start action. Empty playlists retain the
++existing stop behavior. The endpoint returns IDs and counts; random ranking
++keys are no longer exposed in the script response.
++
++The remainder of the actual guinea playback script is preserved: one complete
++ordered Kodi playlist per invocation, native shuffled=false, repeat=all.
++The existing show-probe and show-counter automations remain the only writers
++of guinea `shows:N`. Ordering does not count a show, and discovery does not
++reset a count. The permutation is not recalculated on each EOF.
++
++The fireplace controller consumes the same ordering primitive with its own
++owned-session, content-alias, preference and native-confirmation rules.
++Its playback remains repeat=off; content admission is still governed by
++the fireplace catalog and independent audit evidence.
++
++## Discovery profiles
++
++| Rule | Guinea pigs | Fireplaces |
++| --- | --- | --- |
++| Discovery inputs | Original eight 4K-filtered queries | Existing two feeds and three queries, plus all three Lena reference IDs |
++| Novelty | Todo items including completed, rejected history, and current-run IDs | Existing catalog and all candidate review history |
++| Ranking | Trusted channel first, then views descending | Round-robin origin admission to the review queue |
++| Metadata policy | Playable, not live, 1–40 minutes, horizontal >=1920 px; original topic/audio/content exclusions | Metadata can nominate a candidate; it cannot approve authenticity, a visible room, or long internal loop periods |
++| Durable rejection | Existing `rejected.json` list | Existing rejected/manual-review rows |
++| Default additions | At most two todo items per daily run | At most six new candidates per CI run |
++| Incomplete/provider failures | Retry queue, never a content blacklist entry | Existing bounded metadata retries, never playback approval |
++
++The same seven guinea channels retain their trusted ranking and audio/content
++exceptions, with no new channel quota or diversity restriction. Identity uses
++the native YouTube channel ID; display names remain labels. A trusted channel
++can supply both additions, while an unrelated channel using the same name does
++not gain an exception. Missing or malformed channel identity stays retryable.
++The raw “no talking / no narration / no voice” declaration is captured before
++negative-audio phrases are normalized; this repairs an unreachable exception
++in the old ASR rule while retaining the existing content policy.
++
++The IDs were confirmed from public native watch/channel metadata on 2026-12-06:
++
++| Legacy label | Verified channel |
++| --- | --- |
++| Cavy Calm | [UCeatBLZ56lGmcBisvlIoWPw](https://www.youtube.com/watch?v=MnZpPs64LQ4&hl=en) |
++| GuineaDad | [UCBnD6FWitIakVK8ID-QGT1A](https://www.youtube.com/watch?v=9hmEzGKrvLQ&hl=en) |
++| Animal ASMR | [UCOBZeasbz1kDUCSuQNUIcaw](https://www.youtube.com/watch?v=d97H23jgj-Y&hl=en) |
++| It's Pigs! | [UCVHZ6YNaSLE8fBiKMlIhPDA](https://www.youtube.com/watch?v=GhdMfGppcN8&hl=en) |
++| phoenixrisingharley | [UCtGPSSkGUMmC--gahwOUT3Q](https://www.youtube.com/watch?v=vFppDTiZJHg&hl=en) |
++| I C Cinnamon | [UCXX2GlzI3xPjp4dwtC1uTCw](https://www.youtube.com/watch?v=6lsHKFUeY9E&hl=en) |
++| Yummy Celino | [UCc14t-crYpOSUoqJM8k9bLA](https://www.youtube.com/channel/UCc14t-crYpOSUoqJM8k9bLA?hl=en) |
++
++Both adapters share public metadata parsing and round-robin unseen-ID
++selection. A persisted query cursor moves the first origin on the next run,
++so a repeatedly partial budget does not always favour the first source.
++Known, rejected, and shared IDs do not consume another origin's turn.
++
++Guinea retry bookkeeping is stored separately in
++`~/.local/state/guinea-pig-discover/discovery.json`; the deployed rejected
++list keeps its name and format. Up to three pending metadata records are
++retried per run. Failed retries move behind other pending records. Successful
++metadata inspections also stay queued until fresh HA readback confirms the
++item exists, including candidates beyond the addition limit and interrupted adds.
++The new inspection budget is 96 fresh records per run, plus those retries.
++A public authentication/bot-check response, truncated page or missing native
++metadata stays retryable. Missing native identity, title, channel, duration or
++video dimensions cannot become a permanent content rejection. Missing search
++titles require native inspection, and the first occurrence wins for duplicate
++IDs within a run. None of these absences proves the content is unsuitable.
++
++The command reads both needs_action and completed HA items before discovery,
++refreshes that history after public inspection and immediately before each add,
++and skips IDs that appeared meanwhile. IDs observed as open or completed in these fresh reads are skipped. The
++existing HA API cannot make the separate history read and add globally atomic. An unavailable or malformed
++todo history stops the run. An uncertain
++add acknowledgement also stops immediately; the next invocation first reads
++HA again, instead of blindly repeating the add. A private run lock prevents
++overlapping instances. State replacements are atomic; dry-run retains all
++state-file bytes and makes no todo writes.
++
++The CLI reports complete, partial, unavailable and unconfirmed outcomes
++separately. A complete run exits 0; a partial provider failure exits 2 while
++retaining any confirmed additions; provider unavailability or an unconfirmed
++add exits 1. The machine-readable receipt and private log carry the same
++outcome and return code. A later write failure retains earlier confirmed
++additions and identifies attempted items whose results remain uncertain. Pending
++candidates keep their native inspection when a later search title changes.
++Malformed titles require native inspection and
++malformed descriptions stay retryable without interrupting other candidates.
++
++## Home Assistant concurrency boundary
++
++The installed Home Assistant 2026.9.3 `todo.add_item` accepts `item`,
++`description`, `due_date` and `due_datetime`. It exposes no caller-selected UID,
++uniqueness key, expected version or conditional insert. Its service constructs
++an item without a UID. The actual `todo.morskie_svinki` entity uses `local_todo`;
++that backend locks its internal mutation, then performs an unconditional add.
++The exposed websocket operations list, move and subscribe to items.
++
++These facts were read from the installed implementation on 2026-12-06:
++
++| Installed source | SHA-256 |
++| --- | --- |
++| [todo/__init__.py](https://github.com/home-assistant/core/blob/2026.9.3/homeassistant/components/todo/__init__.py) | `06e163e59f11d15ddf3d6a587ff054a1e848d0692c1b01e636046fe006df0a14` |
++| [local_todo/todo.py](https://github.com/home-assistant/core/blob/2026.9.3/homeassistant/components/local_todo/todo.py) | `897cbcd7e0c0fd784594b2d4e4416c9182c6d38a10d883260a43287e7203ed41` |
++
++The command serializes cooperating CLI invocations with its file lock, refreshes
++both open and completed history before writes, and confirms outcomes through
++readback. An independent HA writer can still insert the same video between the
++separate read and add requests. Global exactly-once insertion is therefore
++outside this native API contract. Playback coalesces duplicate video IDs with
++their largest existing show count. Existing todo entries and counter data
++remain owned by Home Assistant; no compensating deletion or new integration is
++introduced to pretend the read/add pair is atomic.
++
++## Fireplace evidence boundary and CI
++
++Lena's reference IDs are `WEwmnDa2s9k`, `nHLrPFCkhN4`, and `q87NJ-696WM`.
++Unseen seeds enter the candidate queue even if all public indexes fail.
++Already known catalog/history IDs retain their existing admission and review
++records. Discovery never upgrades a metadata-only row to selectable.
++
++Real scenes, visible surroundings, no synthetic imagery, and the agreed
++minimum internal audio/video loop periods require the existing independent
++full-media audit. User-selected references retain the catalog's explicit
++user-selection basis; they do not acquire fabricated audit evidence.
++
++`discover-fireplace-media.yml` retains its monthly cron
++`31 9 1 * *` and manual trigger. Pull requests run discovery controls only.
++The real scheduled/manual job uses the shared core and preserves the existing
++candidate publication guards. Private logs are written under /tmp and uploaded
++as a separate artifact so queue downloads retain their flat filenames.
++Full-media audit remains a separate CI job.
++
++CI checks execute the real discovery adapters, authenticated host HTTP route,
++and actual HA script/REST template in Home Assistant 2026.9.3. They cover
++completed exclusions, durable rejection, provider retries, duplicate IDs,
++trusted ranking, fair origin rotation, all Lena seeds, weighted order,
++the pure endpoint, and failure before power. The production timer and live
++discovery command are not invoked by fixtures.
++
++## Deployment and rollback
++
++Install the reviewed `guinea_pig_discover.py` as the existing home command
++`~/.local/bin/guinea-pig-discover`, together with its adjacent
++`ha_host_ambient_media.py`. Preserve the current timer, token, todo contents,
++show-counter automations, and rejected history. Keep an exact backup of the
++old command before replacement. The immutable runtime CI artifact carries the
++CLI as source for the home installation, alongside the common module. The new
++state file is additional bookkeeping
++and is compatible with rolling the command back.
++
++The host bridge needs the new common module, its trusted import closure, the
++pure-order route, and bounded HTTP dispatch. The live bridge entry differs
++from repository main, so apply a reviewed scoped patch to a freshly
++fingerprinted live preimage; do not replace the whole entry from main.
++Preserve each exact preimage for rollback and verify the complete installed
++postimage hash before restarting the existing service.
++
++After the host route responds correctly, install the new REST declaration
++and call the existing `rest_command.reload`. Update only the existing
++guinea script configuration after comparing its fresh preimage with the
++captured source, use the scoped script config API, whose native post-write hook reloads scripts
++itself. No second script reload is needed. No new HA integration
++or full HA restart is needed. Roll back the captured script configuration,
++REST declaration and exact host preimages if acceptance fails.
+diff --git a/docs/fireplace-discovery.md b/docs/fireplace-discovery.md
+index efc5395..b4b6b8b 100644
+--- a/docs/fireplace-discovery.md
++++ b/docs/fireplace-discovery.md
+@@ -112,3 +112,5 @@ retain previously captured metadata, and malformed manual rows are preserved
+ without being fetched or blocking publication of a new candidate. These controls
+ prove queue behavior; they do not prove the authenticity or loop period of any
+ recording.
++
++Shared source parsing, query rotation and the real guinea-pig consumer are documented in [Shared household media selection](ambient-media-selection.md).
+diff --git a/docs/living-room-fireplace.md b/docs/living-room-fireplace.md
+index 9589bfc..253cf77 100644
+--- a/docs/living-room-fireplace.md
++++ b/docs/living-room-fireplace.md
+@@ -7,7 +7,7 @@ The following scripts are also available in Home Assistant and through the exist
+ | Action | Script | Behavior |
+ | --- | --- | --- |
+ | Следующий камин | `script.living_room_fireplace_next` | Replaces the currently owned fireplace with another eligible recording; does not power on devices. |
+-| Камин в избранное | `script.living_room_fireplace_favorite` | Gives the current recording priority among recently seen recordings. |
++| Камин в избранное | `script.living_room_fireplace_favorite` | Doubles the current recording’s probability weight in the next weighted order. |
+ | Не показывать этот камин | `script.living_room_fireplace_exclude` | Excludes that recording and alternate uploads from future selection. |
+ | Вернуть этот камин | `script.living_room_fireplace_normal` | Restores the current recording to the normal list, undoing favorite or exclude. |
+ 
+@@ -39,7 +39,48 @@ The controller rereads `scripts/host/kodi_fireplaces.json` before selection and
+ 
+ Each recurrence field must be either `"none"` (the full available timeline was inspected with the documented method and no recurrence was detected) or a finite interval of at least 3,600 seconds. Without an explicit owner selection, missing, unknown, AI-generated, close-up-only and unapproved sources are rejected before resolution or native playback. Evidence should record provenance, analysis method, full timeline coverage, thresholds, file digest and limitations; the admission flag is a reviewed decision, not an automated authenticity claim. Optional analysis fields remain available in the catalog for that detail.
+ 
+-Every admitted recording plays once with `repeat=off`. There is no 60-minute minimum: a verified nonlooping 52:34 recording is eligible. The old 7–30-second local fragments remain disabled. `content_id` identifies the underlying footage, including alternate resolutions and uploads. Its last dispatch is durably reserved before `Player.Open` and confirmed on success. Automatic continuation and recovery apply a 3,600-second recording cooldown across bridge restarts; explicit commands may cycle A, B, A. Resolver failures and proven no-dispatch rejections release only their own reservation; an uncertain dispatched Open keeps its history. Unseen recordings come first. A favorite receives one hour of recency priority among seen recordings, while footage unseen for longer still takes precedence. Exact local cache aliases are preferred to online aliases of that same recording. Exclusions persist by `content_id` in `fireplace-policy.json`.
++Every admitted recording plays once with `repeat=off`. There is no 60-minute
++minimum: a verified nonlooping 52:34 recording is eligible. The old 7–30-second
++local fragments remain disabled. `content_id` identifies the underlying footage,
++including alternate resolutions and uploads. Its last dispatch is durably
++reserved before `Player.Open` and confirmed on success. Automatic continuation
++and recovery apply a 3,600-second recording cooldown across bridge restarts;
++explicit commands may cycle A, B, A. Proven no-dispatch rejections restore their
++own reservation and queue position; an uncertain dispatched Open keeps both its
++history and the consumed position. Exclusions persist by recording identity.
++
++The fireplace now calls the same `ha_host_ambient_media.weighted_order` used by
++[the recovered guinea-pig playback script](ambient-media-selection.md). Its
++Efraimidis–Spirakis key is `log(U) * (1 + shows)^1.5 / multiplier`, sorted in
++descending order. `U` uses the original nonzero random grid. Less-shown footage
++has greater probability, while every eligible recording has a place in the
++permutation. A favorite or explicit owner choice has multiplier 2; normal has 1.
++These flags never multiply twice. There is no later recency sort which would
++overwrite the weighted result. History only resolves exactly equal keys.
++
++Explicit Start creates one new permutation. Next, natural EOF and bounded
++recovery continue its durable remaining positions; bridge restart preserves
++that queue. A new permutation is drawn when the eligible remainder is exhausted.
++Current admission, exclusions, cooldowns and adjacent-footage guards are checked
++again before consumption. Sources added during a cycle join the next draw.
++Local and online aliases occupy one content position, with the verified local
++cache attempted first. An unavailable preparation advances past that recording
++only after its remaining aliases have failed, without adding a show. Pause,
++seek or cancellation during preparation preserves that unplayed position. If
++unavailable entries exhaust the remaining cycle, the same request may draw one
++fresh cycle within its original deadline, excluding all footage already tried
++by that request. It never extends the deadline or weakens the playback guards.
++
++`fireplace-policy.json` keeps `shows`, `last_counted_attempt` and the remaining
++`cycle` alongside the existing history and preferences. A show is counted only
++when a real native Started callback is matched to the exact active generation,
++owned file, repeat-off proof and expected duration. Resolver success, dispatch,
++progress polling and readiness acknowledgements do not count. The count and
++attempt identity are written atomically, so duplicate callbacks or a crash
++between policy and selection writes cannot count the same generation twice.
++Existing files migrate with their history and preferences intact; unknown old
++show totals begin at zero instead of being invented from cooldown timestamps.
++
+ 
+ The three former wide-view sources are retained only for old ownership recognition. `_qYq2ovZEcc` remains a candidate because filming and full audio/video recurrence are unverified. `E5TbdUYIGBs` and `CFhngLefFR8` are rejected following their own AI disclosures and descriptions of manual looping. The older close-up IDs and three local fragments remain unselectable. A long upload, realistic thumbnail or creator claim does not substitute for approval.
+ 
+@@ -57,7 +98,7 @@ The local authenticated `/kodi/fireplace` endpoint accepts only a fixed lifecycl
+ 
+ Only a matching native natural-end event can advance playback. The controller also checks current generation, manual intent, repeat ownership and an empty native player immediately before the next Open. Absence alone cannot trigger autoplay. Manual stop, speed/repeat mode or source changes revoke continuation. Pause suspends the queue; a matching native resume with fresh file/generation/repeat proof restores it. Seeking invalidates an already queued transition and renews that recording's cooldown, while preserving continuation after a later natural EOF. Older EOF events cannot cross a pause/resume or seek boundary. Delayed and duplicate events from an old attempt cannot replace a newer source. Power-driven Kodi shutdown first sets an in-memory cancellation and a durable generation fence without native RPC or waiting for the launch lock. A storage/audit failure cannot prevent native power-off, and its sanitized exception class is recorded. Bridge restart retains cleanup ownership but does not reconstruct permission for automatic continuation from missing events.
+ 
+-The host observer waits for lifecycle events rather than polling idle playback. Restarted or uncertain deliveries, and already received native starts awaiting coherent proof, get a finite 30-second reconciliation window, at most one observation per second; settled, paused and idle states do not create this polling loop. HTTP GET returns a published snapshot and nudges that worker without native RPC or the launch lock. Home Assistant refreshes on native state or title changes and explicit actions, with at most five delayed readbacks after a transition; position-only attribute updates do not trigger refreshes. Bounded startup reconciliation still reads progress until the source is proven. A sparse progress watchdog runs every 30 seconds only after a correlated native start of the exact owned, unpaused video. Two matching native playback-clock observations at least 30 seconds apart can prove a silent stall in the middle of a long recording; detection therefore normally takes 30–60 seconds rather than waiting for the advertised end. Each observation uses bounded read-only active-player, file and progress checks. Idle, paused, foreign playback and changed repeat/speed stop this watchdog. Native pause/resume and seek reset its evidence; resume rearms it with fresh ownership proof. Every timer carries its attempt, generation sequence and manual-control epoch, so an already queued cancelled timer cannot cross a later control boundary. The replacement also requires native speed 1 and repeat off immediately before Open. A pause/seek which cancels an owned replacement before Open retains the exact old lease and can resume its queue; a newer intent, Stop, changed file or uncertain Open cannot use that restoration. Native playback errors or a proven stall may move to another eligible source, at most twice per explicit session. Recovery never powers on a device or changes volume. Without an eligible source, playback ends with a truthful unavailable status.
++The host observer waits for lifecycle events rather than polling idle playback. Restarted or uncertain deliveries, and already received native starts awaiting coherent proof, get a finite 30-second reconciliation window, at most one observation per second; settled, paused and idle states do not create this polling loop. HTTP GET returns a published snapshot and nudges that worker without native RPC or the launch lock. Home Assistant uses the separate fixed `POST {"action":"status"}` request: it waits up to two seconds for an observation which began after that request, and returns that new proof in the same HTTP response. A timeout returns `unknown`, `progressing=false`, `error=observation_pending`; it cannot present the old playing snapshot as fresh. The wait holds neither the launch lock nor a native RPC transport. This fixes the observed false voice failure where GET returned a 6.9-second-old snapshot and HA retained it while its debounce delayed the next refresh. The REST sensor keeps its three-second HTTP timeout and sparse scan interval. Home Assistant refreshes on native state or title changes and explicit actions, with at most five delayed readbacks after a transition; position-only attribute updates do not trigger refreshes. Bounded startup reconciliation still reads progress until the source is proven. A sparse progress watchdog runs every 30 seconds only after a correlated native start of the exact owned, unpaused video. Two matching native playback-clock observations at least 30 seconds apart can prove a silent stall in the middle of a long recording; detection therefore normally takes 30–60 seconds rather than waiting for the advertised end. Each observation uses bounded read-only active-player, file and progress checks. Idle, paused, foreign playback and changed repeat/speed stop this watchdog. Native pause/resume and seek reset its evidence; resume rearms it with fresh ownership proof. Every timer carries its attempt, generation sequence and manual-control epoch, so an already queued cancelled timer cannot cross a later control boundary. The replacement also requires native speed 1 and repeat off immediately before Open. A pause/seek which cancels an owned replacement before Open retains the exact old lease and can resume its queue; a newer intent, Stop, changed file or uncertain Open cannot use that restoration. Native playback errors or a proven stall may move to another eligible source, at most twice per explicit session. Recovery never powers on a device or changes volume. Without an eligible source, playback ends with a truthful unavailable status.
+ 
+ 
+ A correlated native `started` event is retained before its first ownership read, so a transient read failure cannot consume the only callback. An uncertain pending Open may retain that evidence while its delivery generation is temporarily fenced; arming still requires the existing late promotion to commit the exact current generation and prove the owned file, repeat off and progress. Stop, replacement, cancellation, power fencing and process restart cannot restore that permission. Deferred evidence expires after 120 seconds; a later explicit status or resume event may nudge reconciliation within that age limit, but does not create a new native event or replay Open/SetRepeat. Fixed diagnostics distinguish deferred, ignored and armed outcomes and record the callback/catalog durations without media URLs, tokens or native response bodies.
+@@ -127,13 +168,14 @@ contract; an explicit command does not silently take over an admitted launch.
+ 
+ ## Manual rotation and automatic continuation
+ 
+-An explicit Start or Next walks through the eligible recordings, preferring ones
+-that have not played or were played longest ago. With two approved recordings,
+-three consecutive manual commands may choose A, B, A. The same `content_id` is
+-never an immediate substitute under another upload or cache filename. Favorites
+-receive one hour of recency priority among previously seen recordings; unseen or
+-much older recordings still take precedence. Excluded recordings remain excluded
+-until explicitly returned to the normal list.
++An explicit Start redraws the shared weighted order; Next consumes its next
++eligible recording. With two approved recordings, three consecutive manual
++commands may choose A, B, A. The same `content_id` is never an immediate
++substitute under another upload or cache filename. Favorites receive twice the
++normal probability weight at the next draw; they cannot displace other eligible
++recordings from that cycle. Excluded recordings remain excluded until explicitly
++returned to the normal list.
++
+ 
+ Automatic EOF continuation and recovery retain a 3600-second per-recording
+ cooldown across restarts. This playback history is separate from the stricter
+@@ -194,7 +236,7 @@ to a recording that replaced the one the user was looking at. An idle power-off
+ keeps the idle receipt. An active power-off first fences locally, then settles
+ ownership only from the matching confirmed Kodi shutdown result. A newer human
+ intent invalidates an older shutdown completion; no media RPC is performed by
+-this local settlement. Existing favorite/normal/exclude meanings are unchanged.
++this local settlement. Favorite, normal and exclude remain explicit per-recording preferences.
+ 
+ 
+ ### Local file verification receipts
+@@ -250,13 +292,14 @@ media assessments are preserved separately and have not become `approved`:
+ | [q87NJ-696WM](https://www.youtube.com/watch?v=q87NJ-696WM) | The creator disclosed altered/generated sounds or visuals; which track is synthetic has not been established. |
+ | [nHLrPFCkhN4](https://www.youtube.com/watch?v=nHLrPFCkhN4) | Only a 228-second prefix was analyzed; complete-recording authenticity and recurrence remain unverified. |
+ 
+-This explicit choice has the same one-hour ranking bonus as a favorite. Unseen
+-recordings remain ahead of previously played recordings. When all five sources
+-are available, all three references and both verified local recordings receive a
+-turn before a source repeats. The
+-ordinary `normal`, `favorite` and `exclude` preferences still apply; `normal`
+-removes the default bonus. Adjacent footage exclusion, shared-content aliases,
+-one-hour automatic replay cooldowns and native repeat-off are unchanged.
++This explicit choice has the same multiplier 2 as a favorite in the shared
++weighted permutation. Each currently eligible recording occupies one position
++in a cycle before a new cycle is drawn. Ordinary `normal`, `favorite`
++and `exclude` preferences still apply; `normal` restores multiplier 1. The
++priority applies to every alias of that footage, so an available verified local
++cache still precedes its online alias. Adjacent-footage exclusion, one-hour
++automatic cooldowns and native repeat-off remain in force.
++
+ 
+ Newly discovered videos cannot obtain this choice from metadata, their title or
+ the absence of an AI label. They still require independent media verification or
+diff --git a/packages/ambient_media.yaml b/packages/ambient_media.yaml
+new file mode 100644
+index 0000000..350195f
+--- /dev/null
++++ b/packages/ambient_media.yaml
+@@ -0,0 +1,11 @@
++# Pure order calculation; existing HA scripts own playback and show counters.
++rest_command:
++  host_ambient_media_order:
++    url: http://172.20.0.1:8787/media/ambient/order
++    method: POST
++    headers:
++      X-HA-Host-Token: !secret host_actions_token
++    content_type: application/json
++    payload: >-
++      {{ {'items': items} | to_json }}
++    timeout: 5
+diff --git a/packages/living_room_fireplace.yaml b/packages/living_room_fireplace.yaml
+index 52d404a..2b5ed68 100644
+--- a/packages/living_room_fireplace.yaml
++++ b/packages/living_room_fireplace.yaml
+@@ -32,8 +32,11 @@ rest_command:
+ 
+ rest:
+   - resource: http://172.20.0.1:8787/kodi/fireplace
++    method: POST
++    payload: '{"action":"status"}'
+     headers:
+       X-HA-Host-Token: !secret host_actions_token
++      Content-Type: application/json
+     scan_interval: 86400
+     timeout: 3
+     sensor:
+diff --git a/scripts/ci/discover_fireplace_media.py b/scripts/ci/discover_fireplace_media.py
+index 2868f49..370f0f1 100755
+--- a/scripts/ci/discover_fireplace_media.py
++++ b/scripts/ci/discover_fireplace_media.py
+@@ -6,24 +6,31 @@ from __future__ import annotations
+ 
+ import argparse
+ import hashlib
+-import html
+ import http.client
++import importlib.util
+ import json
+ import os
+ import re
+ import sys
+ import tempfile
++import time
+ import urllib.parse
+ import urllib.request
+-from collections import Counter, deque
++from collections import Counter
+ from datetime import UTC, datetime
+ from pathlib import Path
+ from typing import TYPE_CHECKING
+ 
+ if TYPE_CHECKING:
+-    from collections.abc import Iterator
+     from typing import Any
+ 
++_ambient_spec = importlib.util.spec_from_file_location(
++    "ha_host_ambient_media",
++    Path(__file__).parents[1] / "host/ha_host_ambient_media.py",
++)
++ambient = importlib.util.module_from_spec(_ambient_spec)
++_ambient_spec.loader.exec_module(ambient)
++
+ PAGE_BYTES = 4 * 1024**2
+ TOTAL_BYTES = 64 * 1024**2
+ QUEUE_BYTES = 2 * 1024**2
+@@ -71,52 +78,20 @@ CANDIDATE_FIELDS = set(REFRESH_FIELDS) | {
+     "reasons",
+     "verification",
+ }
+-QUERIES = (
+-    "real fireplace room no loop camera recording",
+-    "English pub fireplace real fire no music",
+-    "cabin fireplace full room real recording",
+-)
+-# Captured from the approved recordings; see docs/fireplace-discovery.md.
+-CHANNELS = ("UCZpe0xr8vHFKI7JgPH29xGg", "UCflxoE14C6zalJV8s4UXJJA")
+-
+-
+-def mapping(value: Any) -> dict[str, Any]:
+-    """Treat unrecognized public page containers as absent metadata."""
+-    return value if isinstance(value, dict) else {}
+-
+-
+-def objects(value: Any) -> Iterator[dict[str, Any]]:
+-    """Visit objects in the provider's order without evaluating page code."""
+-    pending = deque([value])
+-    while pending:
+-        item = pending.popleft()
+-        if isinstance(item, dict):
+-            yield item
+-            pending.extend(item.values())
+-        elif isinstance(item, list):
+-            pending.extend(item)
+-
+-
+-def embedded(page: str, marker: str) -> dict[str, Any]:
+-    """Read an observed YouTube JSON assignment with the standard JSON parser."""
+-    position = page.find(marker)
+-    if position < 0:
+-        return {}
+-    value, _ = json.JSONDecoder().raw_decode(page[position + len(marker) :])
+-    return mapping(value)
+-
+-
+-def creator_discloses_ai(initial: dict[str, Any]) -> bool:
+-    """Detect explicit disclosure panels, independently of promotional titles."""
+-    for obj in objects(initial):
+-        section = mapping(obj.get("howThisWasMadeSectionViewModel"))
+-        header = mapping(section.get("bodyHeader")).get("content", "")
+-        if isinstance(header, str) and header.casefold() in {
+-            "made with ai",
+-            "altered or synthetic content",
+-        }:
+-            return True
+-    return False
++QUERIES = ambient.FIREPLACES.queries
++CHANNELS = ambient.FIREPLACES.channels
++
++
++mapping = ambient.mapping
++
++
++objects = ambient.objects
++
++
++embedded = ambient.embedded
++
++
++creator_discloses_ai = ambient.creator_discloses_ai
+ 
+ 
+ def disclosure_metadata_present(initial: dict[str, Any]) -> bool:
+@@ -128,19 +103,7 @@ def disclosure_metadata_present(initial: dict[str, Any]) -> bool:
+     )
+ 
+ 
+-def duration_seconds(details: dict[str, Any]) -> int:
+-    """Reject changed metadata types rather than silently treating them as zero."""
+-    raw = details.get("lengthSeconds")
+-    if raw is None or raw == "":
+-        return 0
+-    if type(raw) not in {str, int}:
+-        message = "Unexpected duration metadata type"
+-        raise ValueError(message)
+-    duration = int(raw)
+-    if duration < 0:
+-        message = "Negative duration metadata"
+-        raise ValueError(message)
+-    return duration
++duration_seconds = ambient.duration_seconds
+ 
+ 
+ def candidate_from_metadata(
+@@ -334,56 +297,15 @@ class PublicMetadata:
+         return raw.decode("utf-8", errors="replace")
+ 
+ 
+-def result_items(initial: dict[str, Any], origin: str) -> list[dict[str, str]]:
+-    """Extract bounded public search records in both current page layouts."""
+-    found = {}
+-    for obj in objects(initial):
+-        video = mapping(obj.get("videoRenderer"))
+-        lockup = mapping(obj.get("lockupViewModel"))
+-        ident = video.get("videoId") or lockup.get("contentId") or ""
+-        if not isinstance(ident, str) or not VIDEO_ID.fullmatch(ident):
+-            continue
+-        title = "".join(
+-            run.get("text", "") for run in mapping(video.get("title")).get("runs", [])
+-        )
+-        metadata = mapping(
+-            mapping(lockup.get("metadata")).get("lockupMetadataViewModel")
+-        )
+-        title = title or mapping(metadata.get("title")).get("content", ident)
+-        found.setdefault(ident, {"id": ident, "title": title, "origin": origin})
+-    return list(found.values())[:12]
++result_items = ambient.result_items
+ 
+ 
+ def index_sources() -> list[str]:
+-    """Read verified operators and the same three comparable-room searches."""
+-    feeds = [
+-        "https://www.youtube.com/feeds/videos.xml?channel_id=" + channel
+-        for channel in CHANNELS
+-    ]
+-    searches = [
+-        "https://www.youtube.com/results?hl=en&search_query=" + urllib.parse.quote(q)
+-        for q in QUERIES
+-    ]
+-    return feeds + searches
++    """Use the shared fireplace profile's fixed feeds and comparable-room queries."""
++    return ambient.index_sources(ambient.FIREPLACES)
+ 
+ 
+-def scan_index(body: str, url: str) -> list[dict[str, str]]:
+-    """Parse public RSS or search metadata as data, never as executable HTML."""
+-    if "/feeds/" not in url:
+-        return result_items(embedded(body, "ytInitialData = "), url)
+-    entries = []
+-    for entry in re.findall(r"<entry>(.*?)</entry>", body, flags=re.DOTALL):
+-        ident = re.search(r"<yt:videoId>([A-Za-z0-9_-]{11})</yt:videoId>", entry)
+-        title = re.search(r"<title>(.*?)</title>", entry, flags=re.DOTALL)
+-        if ident:
+-            entries.append(
+-                {
+-                    "id": ident[1],
+-                    "title": html.unescape(title[1]) if title else ident[1],
+-                    "origin": url,
+-                }
+-            )
+-    return entries[:12]
++scan_index = ambient.scan_index
+ 
+ 
+ def inspect_candidate(
+@@ -431,21 +353,13 @@ def retry_items(rows: list[dict[str, Any]], known: set[str]) -> list[dict[str, s
+ def select_unseen(
+     groups: list[list[dict[str, str]]], known: set[str]
+ ) -> list[dict[str, str]]:
+-    """Take one new ID per origin each round, skipping known/shared IDs for free."""
+-    pending = deque(iter(group) for group in groups)
+-    seen, selected = set(known), []
+-    while pending and len(selected) < MAX_NEW:
+-        origin = pending.popleft()
+-        item = next((item for item in origin if item["id"] not in seen), None)
+-        if item is None:
+-            continue
+-        selected.append(item)
+-        seen.add(item["id"])
+-        pending.append(origin)
+-    return selected
++    """Retain the existing API while sharing discovery's fair novelty rule."""
++    return ambient.select_unseen(groups, known, limit=MAX_NEW)
+ 
+ 
+-def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
++def discover(
++    previous: dict[str, Any], known: set[str], *, seeds: tuple[str, ...] = ()
++) -> dict[str, Any]:
+     """Inspect six new recordings plus three oldest incomplete metadata records."""
+     client = PublicMetadata()
+     rows = history_rows(previous)
+@@ -459,7 +373,26 @@ def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
+                 indexed.setdefault(item["id"], item)
+         except METADATA_ERRORS as exc:
+             errors.append({"url": url, "error_class": type(exc).__name__})
+-    unseen = select_unseen(groups, existing | known)
++            groups.append([])
++    cursor = ambient.cursor_value(
++        mapping(previous.get("last_run")).get("query_cursor"), len(groups)
++    )
++    seeded = ambient.select_unseen(
++        [
++            [
++                {"id": ident, "title": ident, "origin": "owner_reference"}
++                for ident in seeds
++            ]
++        ],
++        existing | known,
++        limit=MAX_NEW,
++    )
++    unseen = seeded + ambient.select_unseen(
++        groups,
++        existing | known | {item["id"] for item in seeded},
++        limit=MAX_NEW - len(seeded),
++        cursor=cursor,
++    )
+     retry = retry_items(rows, known)
+     found = [inspect_candidate(client, item, errors) for item in unseen]
+     refreshed = [inspect_candidate(client, item, errors) for item in retry]
+@@ -472,7 +405,8 @@ def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
+         "metadata_retries": len(refreshed),
+         "bytes_downloaded": client.bytes,
+         "full_media_downloaded": False,
+-        "status": "completed" if indexed or retry else "blocked",
++        "status": "completed" if indexed or retry or found else "blocked",
++        "query_cursor": (cursor + 1) % len(groups) if groups else 0,
+         "errors": errors,
+     }
+     return queue
+@@ -485,24 +419,51 @@ def main() -> int:
+     parser.add_argument("--catalog", type=Path, required=True)
+     parser.add_argument("--output", type=Path, required=True)
+     args = parser.parse_args()
+-    previous = json.loads(args.previous.read_text()) if args.previous.exists() else {}
+-    catalog = json.loads(args.catalog.read_text())
+-    known = {obj["youtube_id"] for obj in objects(catalog) if obj.get("youtube_id")}
+-    queue = discover(previous, known)
+-    raw = json.dumps(queue, ensure_ascii=False, indent=2) + "\n"
+-    if len(raw.encode()) > QUEUE_BYTES:
+-        message = "Candidate history exceeds 2 MiB; retain it unchanged"
+-        raise ValueError(message)
+-    args.output.parent.mkdir(parents=True, exist_ok=True)
+-    args.output.write_text(raw)
+-    args.output.chmod(0o600)
+     descriptor, log_path = tempfile.mkstemp(
+-        prefix="discovery-", suffix=".log", dir=args.output.parent
++        prefix="fireplace-discovery-", suffix=".log", dir="/tmp"
+     )
++    started_at = time.monotonic()
+     with os.fdopen(descriptor, "w") as stream:
+-        stream.write(json.dumps(queue["last_run"]) + "\n")
+-    sys.stdout.write(json.dumps({**queue["last_run"], "autolog": log_path}) + "\n")
+-    return int(queue["last_run"]["status"] == "blocked")
++        start = {
++            "stage": "start",
++            "at": datetime.now(UTC).isoformat(),
++            "autolog": log_path,
++        }
++        sys.stderr.write(json.dumps(start) + "\n")
++        stream.write(json.dumps(start) + "\n")
++        stream.flush()
++        try:
++            previous = (
++                json.loads(args.previous.read_text()) if args.previous.exists() else {}
++            )
++            catalog = json.loads(args.catalog.read_text())
++            known = {
++                obj["youtube_id"] for obj in objects(catalog) if obj.get("youtube_id")
++            }
++            queue = discover(previous, known, seeds=ambient.FIREPLACES.seeds)
++            raw = json.dumps(queue, ensure_ascii=False, indent=2) + "\n"
++            if len(raw.encode()) > QUEUE_BYTES:
++                message = "Candidate history exceeds 2 MiB; retain it unchanged"
++                raise ValueError(message)
++            args.output.parent.mkdir(parents=True, exist_ok=True)
++            args.output.write_text(raw)
++            args.output.chmod(0o600)
++            code = int(queue["last_run"]["status"] == "blocked")
++            receipt = {**queue["last_run"], "stage": "complete"}
++        except METADATA_ERRORS as error:
++            code = 1
++            receipt = {"stage": "failed", "error_class": type(error).__name__}
++        receipt.update(
++            {
++                "at": datetime.now(UTC).isoformat(),
++                "returncode": code,
++                "elapsed_ms": round((time.monotonic() - started_at) * 1000),
++                "autolog": log_path,
++            }
++        )
++        stream.write(json.dumps(receipt) + "\n")
++        sys.stdout.write(json.dumps(receipt) + "\n")
++    return code
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/scripts/ci/phone_runtime_artifact.py b/scripts/ci/phone_runtime_artifact.py
+index 54b9c2b..f3faf19 100644
+--- a/scripts/ci/phone_runtime_artifact.py
++++ b/scripts/ci/phone_runtime_artifact.py
+@@ -53,6 +53,7 @@ MIN_LICENSE_BYTES = 100
+ HOST_MODULES = (
+     "ha-host-actions.py",
+     "ha_host_bundle.py",
++    "ha_host_ambient_media.py",
+     "ha_host_dnsmasq.py",
+     "ha_host_audit.py",
+     "ha_host_media.py",
+@@ -89,6 +90,10 @@ EXTRA_SOURCE = {
+     "LICENSE",
+     "requirements/kodi-phone-host.txt",
+     "packages/living_room_fireplace.yaml",
++    "packages/ambient_media.yaml",
++    "scripts/ha/morskie_svinki_na_proektore.json",
++    "tests/fireplace_media/fixtures/guinea-pig-playback-before.json",
++    "scripts/host/guinea_pig_discover.py",
+     "docs/kodi-phone-casting.md",
+     "docs/kodi-phone-favourite.json",
+     "scripts/ci/phone_runtime_artifact.py",
+diff --git a/scripts/ha/morskie_svinki_na_proektore.json b/scripts/ha/morskie_svinki_na_proektore.json
+new file mode 100644
+index 0000000..fd9544f
+--- /dev/null
++++ b/scripts/ha/morskie_svinki_na_proektore.json
+@@ -0,0 +1,147 @@
++{
++  "alias": "Морские свинки на проекторе",
++  "description": "Включает проектор и Kodi и ставит в очередь все видео из todo.morskie_svinki в взвешенно-случайном порядке: вес = 1/(1+показы)^1.5, перестановка Эфраимидиса–Спиракиса (ключ = ln(u)·(1+показы)^1.5, по убыванию). Редко показанные чаще оказываются в начале. Показы считает автоматизация «Морские свинки — счётчик показов».",
++  "icon": "mdi:rodent",
++  "mode": "single",
++  "sequence": [
++    {
++      "action": "todo.get_items",
++      "target": {
++        "entity_id": "todo.morskie_svinki"
++      },
++      "data": {
++        "status": "needs_action"
++      },
++      "response_variable": "pigs"
++    },
++    {
++      "variables": {
++        "ambient_candidates": "{% set ns = namespace(e=[]) %}{% for i in pigs['todo.morskie_svinki']['items'] %}{% set d = i.description or '' %}{% set m = d | regex_findall('youtube:([A-Za-z0-9_-]{11})') %}{% if m %}{% set n = (d | regex_findall('shows: *([0-9]+)') | first | default(0)) | int %}{% set ns.e = ns.e + [{'id': m[0], 'n': n}] %}{% endif %}{% endfor %}{{ ns.e }}"
++      }
++    },
++    {
++      "action": "rest_command.host_ambient_media_order",
++      "data": {
++        "items": "{{ ambient_candidates }}"
++      },
++      "response_variable": "ambient_order"
++    },
++    {
++      "if": "{{ ambient_order.status | default(0) != 200 or ambient_order.content is not mapping or ambient_order.content.get('ok') is not true or ambient_order.content.get('protocol') != 1 or ambient_order.content.get('order') is not sequence or ambient_order.content.get('order') is string }}",
++      "then": [
++        {
++          "stop": "Не удалось подготовить порядок морских свинок",
++          "error": true
++        }
++      ]
++    },
++    {
++      "variables": {
++        "entries": "{{ ambient_order.content.get('order') }}",
++        "files": "{% set ns = namespace(f=[]) %}{% for e in entries %}{% set ns.f = ns.f + [{'file': 'plugin://plugin.video.youtube/play/?video_id=' ~ e.id}] %}{% endfor %}{{ ns.f }}"
++      }
++    },
++    {
++      "if": "{{ files | count == 0 }}",
++      "then": [
++        {
++          "stop": "Список морских свинок пуст",
++          "error": true
++        }
++      ]
++    },
++    {
++      "action": "script.projector_start_for_playback",
++      "response_variable": "projector_start"
++    },
++    {
++      "if": "{{ projector_start.ready | default(false) is not sameas true }}",
++      "then": [
++        {
++          "stop": "Проектор не включился",
++          "error": true
++        }
++      ]
++    },
++    {
++      "wait_template": "{{ is_state('binary_sensor.projector_hdmi_connected', 'on') and states('media_player.home') in ['on', 'idle', 'paused', 'playing'] }}",
++      "timeout": "00:02:00",
++      "continue_on_timeout": true
++    },
++    {
++      "if": "{{ not wait.completed }}",
++      "then": [
++        {
++          "stop": "Kodi на проекторе не запустился",
++          "error": true
++        }
++      ]
++    },
++    {
++      "if": "{{ states('media_player.home') in ['playing', 'paused'] }}",
++      "then": [
++        {
++          "action": "media_player.media_stop",
++          "target": {
++            "entity_id": "media_player.home"
++          }
++        },
++        {
++          "wait_template": "{{ states('media_player.home') not in ['playing', 'paused'] }}",
++          "timeout": "00:00:10",
++          "continue_on_timeout": true
++        },
++        {
++          "delay": "00:00:01"
++        }
++      ]
++    },
++    {
++      "action": "kodi.call_method",
++      "target": {
++        "entity_id": "media_player.home"
++      },
++      "data": {
++        "method": "Playlist.Clear",
++        "playlistid": 1
++      }
++    },
++    {
++      "action": "kodi.call_method",
++      "target": {
++        "entity_id": "media_player.home"
++      },
++      "data": {
++        "method": "Playlist.Add",
++        "playlistid": 1,
++        "item": "{{ files }}"
++      }
++    },
++    {
++      "action": "kodi.call_method",
++      "target": {
++        "entity_id": "media_player.home"
++      },
++      "data": {
++        "method": "Player.Open",
++        "item": {
++          "playlistid": 1,
++          "position": 0
++        },
++        "options": {
++          "shuffled": false,
++          "repeat": "all"
++        }
++      }
++    },
++    {
++      "variables": {
++        "order_out": "{{ {'order': entries} }}"
++      }
++    },
++    {
++      "stop": "ok",
++      "response_variable": "order_out"
++    }
++  ]
++}
+diff --git a/scripts/host/guinea_pig_discover.py b/scripts/host/guinea_pig_discover.py
+new file mode 100755
+index 0000000..573cbac
+--- /dev/null
++++ b/scripts/host/guinea_pig_discover.py
+@@ -0,0 +1,489 @@
++#!/usr/bin/env python3
++# Copyright (C) 2026 alex-mextner
++"""Find calm guinea-pig videos for the existing Home Assistant todo playlist."""
++
++from __future__ import annotations
++
++import argparse
++import fcntl
++import http.client
++import importlib.util
++import json
++import os
++import re
++import sys
++import tempfile
++import time
++import urllib.parse
++import urllib.request
++from datetime import UTC, datetime
++from pathlib import Path
++from typing import TYPE_CHECKING, Any
++
++if TYPE_CHECKING:
++    from collections.abc import Callable
++
++_spec = importlib.util.spec_from_file_location(
++    "ha_host_ambient_media", Path(__file__).with_name("ha_host_ambient_media.py")
++)
++ambient = importlib.util.module_from_spec(_spec)
++_spec.loader.exec_module(ambient)
++
++HA = "http://192.168.0.39:8123"
++TODO = "todo.morskie_svinki"
++STATE = Path.home() / ".local/state/guinea-pig-discover"
++MAX_INSPECTIONS = 96
++MAX_RETRIES = 3
++PAGE_BYTES = 4 * 1024**2
++TOTAL_BYTES = 128 * 1024**2
++ERRORS = (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException)
++
++
++def env_token() -> str:
++    """Read the existing host credential only when the command is invoked."""
++    for line in (Path.home() / ".env").read_text().splitlines():
++        match = re.match(r"^(?:export\s+)?HA_TOKEN=[\"']?([^\"'\s]+)", line)
++        if match:
++            return match.group(1)
++    message = "HA_TOKEN not found in the existing host environment file"
++    raise ValueError(message)
++
++
++class PublicMetadata:
++    """Use ordinary public metadata within explicit page and run limits."""
++
++    def __init__(self) -> None:
++        """Keep requests and byte accounting independent for each invocation."""
++        self.bytes = 0
++        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
++
++    def get(self, url: str) -> str:
++        """Fetch only fixed public YouTube URLs without credentials."""
++        parsed = urllib.parse.urlparse(url)
++        if parsed.scheme != "https" or parsed.hostname != "www.youtube.com":
++            message = "Unexpected public metadata origin"
++            raise ValueError(message)
++        if self.bytes >= TOTAL_BYTES:
++            message = "Public metadata byte budget exhausted"
++            raise ValueError(message)
++        request = urllib.request.Request(  # noqa: S310 - fixed HTTPS host checked above
++            url,
++            headers={
++                "User-Agent": "HouseholdAmbientDiscovery/1.0",
++                "Accept-Language": "en-US,en;q=0.9",
++            },
++        )
++        with self.opener.open(request, timeout=30) as response:
++            raw = response.read(min(PAGE_BYTES, TOTAL_BYTES - self.bytes) + 1)
++        self.bytes += len(raw)
++        if len(raw) > PAGE_BYTES or self.bytes > TOTAL_BYTES:
++            message = "Public metadata byte budget exceeded"
++            raise ValueError(message)
++        return raw.decode("utf-8", "replace")
++
++
++class HomeAssistant:
++    """Keep the current todo service contract and credential on this host."""
++
++    def __init__(self, token: str) -> None:
++        """Retain the credential only in memory for this invocation."""
++        self.token = token
++        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
++
++    def call(self, path: str, body: dict[str, Any]) -> Any:
++        """Use the fixed authenticated HA origin without logging headers."""
++        request = urllib.request.Request(  # noqa: S310 - fixed household HA origin
++            HA + path,
++            method="POST",
++            data=json.dumps(body).encode(),
++            headers={
++                "Authorization": "Bearer " + self.token,
++                "Content-Type": "application/json",
++            },
++        )
++        with self.opener.open(request, timeout=30) as response:
++            return json.loads(response.read(2 * 1024**2) or b"null")
++
++    def known(self) -> set[str]:
++        """Include completed items so they stay outside discovery."""
++        return known_ids(
++            self.call(
++                "/api/services/todo/get_items?return_response",
++                {"entity_id": TODO, "status": ["needs_action", "completed"]},
++            )
++        )
++
++    def add(self, ident: str, info: dict[str, Any]) -> None:
++        """Send one add request; uncertainty ends this invocation."""
++        today = datetime.now(UTC).astimezone().date()
++        self.call(
++            "/api/services/todo/add_item",
++            {
++                "entity_id": TODO,
++                "item": f"{info['title'][:120]} | {info['channel']}",
++                "description": f"youtube:{ident}\nавтопоиск {today}",  # noqa: RUF001
++            },
++        )
++
++
++def known_ids(response: Any) -> set[str]:
++    """Reject malformed todo readback instead of treating history as empty."""
++    try:
++        items = response["service_response"][TODO]["items"]
++        if not isinstance(items, list) or any(
++            not isinstance(item, dict) for item in items
++        ):
++            raise TypeError  # noqa: TRY301 - validate the service response here
++        known = set()
++        for item in items:
++            match = re.search(
++                r"youtube:([A-Za-z0-9_-]{11})", item.get("description") or ""
++            )
++            if match:
++                known.add(match.group(1))
++    except (KeyError, TypeError) as error:
++        message = "Home Assistant todo history unavailable"
++        raise ValueError(message) from error
++    return known
++
++
++def atomic_json(path: Path, value: Any) -> None:
++    """Replace one private record without truncating the previous version."""
++    descriptor, temporary = tempfile.mkstemp(prefix=".discovery-", dir=path.parent)
++    try:
++        with os.fdopen(descriptor, "w") as stream:
++            json.dump(value, stream, ensure_ascii=False, sort_keys=True)
++            stream.write("\n")
++            stream.flush()
++            os.fsync(stream.fileno())
++        Path(temporary).replace(path)
++    finally:
++        Path(temporary).unlink(missing_ok=True)
++
++
++def load_state(folder: Path) -> tuple[set[str], dict[str, Any]]:
++    """Keep the deployed rejected.json list and new bookkeeping separate."""
++    rejected_path, state_path = folder / "rejected.json", folder / "discovery.json"
++    rejected = json.loads(rejected_path.read_text()) if rejected_path.exists() else []
++    state = json.loads(state_path.read_text()) if state_path.exists() else {}
++    if (
++        not isinstance(rejected, list)
++        or any(
++            not isinstance(value, str) or ambient.VIDEO_ID.fullmatch(value) is None
++            for value in rejected
++        )
++        or not isinstance(state, dict)
++        or state.get("version", 1) != 1
++        or not isinstance(state.get("retry", []), list)
++    ):
++        message = "Unsupported discovery state; existing history retained"
++        raise ValueError(message)
++    return set(rejected), state
++
++
++def inspect(client: Any, ident: str) -> dict[str, Any]:
++    """Require complete native metadata before making a content decision."""
++    page = client.get("https://www.youtube.com/watch?v=" + ident + "&hl=en")
++    player = ambient.embedded(page, "ytInitialPlayerResponse =")
++    details = ambient.mapping(player.get("videoDetails"))
++    if (
++        details.get("videoId") != ident
++        or not isinstance(details.get("channelId"), str)
++        or ambient.CHANNEL_ID.fullmatch(details["channelId"]) is None
++        or any(
++            not isinstance(details.get(key), str) or not details[key].strip()
++            for key in ("title", "author")
++        )
++        or (
++            not details.get("isLiveContent")
++            and details.get("lengthSeconds") in (None, "")
++        )
++    ):
++        message = "Native watch metadata is incomplete"
++        raise ValueError(message)
++    info = ambient.video_metadata(player)
++    if not info["ok"] or (not info["live"] and not (info["w"] > 0 and info["h"] > 0)):
++        message = "Native playback metadata unavailable"
++        raise ValueError(message)
++    return info
++
++
++def _retry_queue(previous: dict[str, Any], excluded: set[str]) -> dict[str, Any]:
++    """Keep pending rows until native inspection or fresh HA readback."""
++    return {
++        row["id"]: dict(row)
++        for row in previous.get("retry", [])
++        if isinstance(row, dict)
++        and isinstance(row.get("id"), str)
++        and ambient.VIDEO_ID.fullmatch(row["id"])
++        and row["id"] not in excluded
++        and all(isinstance(row.get(key), str) for key in ("title", "origin"))
++    }
++
++
++def _eligible_hits(
++    hits: list[dict[str, str]], seen: set[str], rejected: set[str], pending: set[str]
++) -> list[dict[str, str]]:
++    """Keep pending native inspection when an index title changes."""
++    eligible = []
++    for item in hits:
++        ident = item["id"]
++        if ident in seen:
++            continue
++        seen.add(ident)
++        title = item["title"]
++        if (
++            ident not in pending
++            and title
++            and title != ident
++            and not ambient.guinea_title_allowed(title)
++        ):
++            rejected.add(ident)
++        else:
++            eligible.append(item)
++    return eligible
++
++
++def _index_groups(
++    client: Any,
++    known: set[str],
++    rejected: set[str],
++    pending: set[str],
++    pause: Callable[[float], None],
++) -> tuple[list[list[dict[str, str]]], list[dict[str, str]]]:
++    """Inspect each original query and retain explicit provider failures."""
++    groups, errors = [], []
++    seen = known | rejected
++    for url in ambient.index_sources(ambient.GUINEA_PIGS):
++        try:
++            hits = ambient.scan_index(client.get(url), url, limit=None)
++            groups.append(_eligible_hits(hits, seen, rejected, pending))
++        except ERRORS as error:
++            errors.append({"stage": "search", "error_class": type(error).__name__})
++            groups.append([])
++        pause(2)
++    return groups, errors
++
++
++def _inspect_candidates(
++    client: Any,
++    items: list[dict[str, str]],
++    retry: dict[str, Any],
++    rejected: set[str],
++    pause: Callable[[float], None],
++) -> tuple[list[tuple[str, dict[str, Any]]], list[dict[str, str]]]:
++    """Keep incomplete or accepted metadata pending until its external outcome."""
++    picks, errors = [], []
++    for item in items:
++        ident = item["id"]
++        try:
++            info = inspect(client, ident)
++            reason = ambient.guinea_verdict(info)
++        except ERRORS as error:
++            retry.pop(ident, None)
++            retry[ident] = item
++            errors.append(
++                {"stage": "inspect", "id": ident, "error_class": type(error).__name__}
++            )
++            continue
++        retry.pop(ident, None)
++        if reason:
++            rejected.add(ident)
++            continue
++        retry[ident] = item
++        picks.append((ident, info))
++        pause(1)
++    return picks, errors
++
++
++def discover(
++    client: Any,
++    known: set[str],
++    rejected: set[str],
++    previous: dict[str, Any],
++    *,
++    pause: Callable[[float], None] = time.sleep,
++) -> dict[str, Any]:
++    """Search fairly, retain exclusions and retry incomplete metadata."""
++    profile = ambient.GUINEA_PIGS
++    urls = ambient.index_sources(profile)
++    cursor = ambient.cursor_value(previous.get("query_cursor"), len(urls))
++    rejects = set(rejected)
++    retry = _retry_queue(previous, known | rejects)
++    groups, errors = _index_groups(client, known, rejects, set(retry), pause)
++    pending = list(retry.values())[:MAX_RETRIES]
++    fresh = ambient.select_unseen(
++        groups, known | rejects | set(retry), limit=MAX_INSPECTIONS, cursor=cursor
++    )
++    items = pending + fresh
++    picks, inspect_errors = _inspect_candidates(client, items, retry, rejects, pause)
++    available = len(errors) < len(urls) or len(inspect_errors) < len(items)
++    picks.sort(key=lambda item: ambient.rank(profile, item[1]), reverse=True)
++    return {
++        "picks": picks,
++        "rejected": rejects,
++        "state": {
++            "version": 1,
++            "query_cursor": (cursor + 1) % len(urls),
++            "retry": list(retry.values()),
++        },
++        "errors": errors + inspect_errors,
++        "inspected": len(items),
++        "provider_available": available,
++    }
++
++
++def _add_candidates(
++    ha: Any, result: dict[str, Any], folder: Path, limit: int
++) -> tuple[list[tuple[str, dict[str, Any]]], set[str], bool]:
++    """Stop uncertain writes while retaining already confirmed progress."""
++    chosen, confirmed = [], set()
++    stage, active = "state", None
++    try:
++        atomic_json(folder / "rejected.json", sorted(result["rejected"]))
++        atomic_json(folder / "discovery.json", result["state"])
++        stage = "todo_history"
++        confirmed = ha.known()
++        for ident, info in result["picks"]:
++            if len(chosen) >= limit:
++                break
++            if ident in confirmed:
++                continue
++            stage, active = "todo_history", None
++            confirmed.update(ha.known())
++            if ident in confirmed:
++                continue
++            chosen.append((ident, info))
++            stage, active = "todo_add", ident
++            ha.add(ident, info)
++        stage, active = "todo_confirmation", None
++        if chosen:
++            confirmed.update(ha.known())
++        state = {
++            **result["state"],
++            "retry": [
++                row for row in result["state"]["retry"] if row["id"] not in confirmed
++            ],
++        }
++        stage = "state"
++        atomic_json(folder / "discovery.json", state)
++        result["state"] = state
++    except Exception as error:  # noqa: BLE001 - preserve progress, stop external writes
++        failure = {"stage": stage, "error_class": type(error).__name__}
++        if active is not None:
++            failure["id"] = active
++        result["errors"].append(failure)
++        return chosen, confirmed, True
++    return chosen, confirmed, False
++
++
++def _outcome(result: dict[str, Any], uncertain: list[str], *, failed: bool) -> str:
++    """Distinguish incomplete external operations from provider-only failures."""
++    if uncertain:
++        return "unconfirmed"
++    if failed:
++        return "failed"
++    if not result["provider_available"]:
++        return "unavailable"
++    return "partial" if result["errors"] else "complete"
++
++
++def run(  # noqa: PLR0913 - explicit adapter dependencies and run controls
++    ha: Any,
++    client: Any,
++    folder: Path,
++    *,
++    dry_run: bool,
++    limit: int,
++    pause: Callable[[float], None] = time.sleep,
++) -> dict[str, Any]:
++    """Read todo history and append the requested number of new items."""
++    rejected, previous = load_state(folder)
++    result = discover(client, ha.known(), rejected, previous, pause=pause)
++    chosen, confirmed, failed = result["picks"][:limit], set(), False
++    if not dry_run:
++        chosen, confirmed, failed = _add_candidates(ha, result, folder, limit)
++    uncertain = (
++        [] if dry_run else [ident for ident, _ in chosen if ident not in confirmed]
++    )
++    if uncertain and not failed:
++        result["errors"].append(
++            {"stage": "todo_confirmation", "error_class": "IncompleteReadback"}
++        )
++    return {
++        "outcome": _outcome(result, uncertain, failed=failed),
++        "dry_run": dry_run,
++        "selected": [ident for ident, _ in chosen],
++        "added": sum(ident in confirmed for ident, _ in chosen),
++        "uncertain": uncertain,
++        "candidates": len(result["picks"]),
++        "rejected": len(result["rejected"]),
++        "inspected": result["inspected"],
++        "retry_pending": len(result["state"]["retry"]),
++        "errors": result["errors"],
++    }
++
++
++def main() -> int:
++    """Retain deployed flags, daily timer and private state location."""
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--dry-run", action="store_true")
++    parser.add_argument(
++        "--max", type=int, default=ambient.GUINEA_PIGS.maximum_additions
++    )
++    args = parser.parse_args()
++    if args.max < 0:
++        parser.error("--max must be nonnegative")
++    descriptor, log_path = tempfile.mkstemp(
++        prefix="guinea-pig-discover-", suffix=".log", dir="/tmp"
++    )
++    started_at = time.monotonic()
++    with os.fdopen(descriptor, "w") as log:
++        started = {
++            "stage": "start",
++            "at": datetime.now(UTC).isoformat(),
++            "autolog": log_path,
++        }
++        print(json.dumps(started), file=sys.stderr, flush=True)  # noqa: T201
++        log.write(json.dumps(started) + "\n")
++        log.flush()
++        try:
++            STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
++            with (STATE / "discovery.lock").open("a") as lock:
++                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++                result = run(
++                    HomeAssistant(env_token()),
++                    PublicMetadata(),
++                    STATE,
++                    dry_run=args.dry_run,
++                    limit=args.max,
++                )
++            code = {"complete": 0, "partial": 2}.get(result["outcome"], 1)
++            stage = (
++                result["outcome"]
++                if result["outcome"] in {"complete", "partial"}
++                else "failed"
++            )
++            receipt = {**result, "stage": stage}
++        except Exception as error:  # noqa: BLE001 - final private CLI receipt
++            receipt = {
++                "stage": "failed",
++                "outcome": "failed",
++                "error_class": type(error).__name__,
++            }
++            code = 1
++        receipt.update(
++            {
++                "at": datetime.now(UTC).isoformat(),
++                "returncode": code,
++                "elapsed_ms": round((time.monotonic() - started_at) * 1000),
++                "autolog": log_path,
++            }
++        )
++        log.write(json.dumps(receipt) + "\n")
++        print(json.dumps(receipt), flush=True)  # noqa: T201
++    return code
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/host/ha-host-actions.py b/scripts/host/ha-host-actions.py
+index fbf066f..b19412b 100755
+--- a/scripts/host/ha-host-actions.py
++++ b/scripts/host/ha-host-actions.py
+@@ -51,6 +51,7 @@ def _bootstrap_host_modules() -> None:
+     ](
+         __file__,
+         (
++            "ha_host_ambient_media",
+             "ha_host_dnsmasq",
+             "ha_host_fireplace",
+             "ha_host_media",
+@@ -63,6 +64,7 @@ def _bootstrap_host_modules() -> None:
+ 
+ _bootstrap_host_modules()
+ 
++import ha_host_ambient_media as _ambient  # noqa: E402 - verified isolated bundle
+ import ha_host_dnsmasq as _dhcp  # noqa: E402 - verified isolated bundle
+ import ha_host_fireplace as _fireplace_http  # noqa: E402 - verified isolated bundle
+ import ha_host_http as _http  # noqa: E402 - verified isolated bundle
+@@ -2246,6 +2248,15 @@ def network_update(_payload: dict[str, Any]) -> dict[str, Any]:
+         _update_lock.release()
+ 
+ 
++def ambient_media_order(payload: dict[str, Any]) -> dict[str, Any]:
++    """Compute the shared playback order without touching media or devices."""
++    try:
++        return _ambient.order_request(payload)
++    except (ValueError, TypeError) as error:
++        message = "invalid_ambient_order"
++        raise InvalidInput(message) from error
++
++
+ _fireplace_endpoints = _fireplace_http.FireplaceEndpoints(
+     kodi_jsonrpc, CONFIG_DIR, InvalidInput, audit=_audit
+ )
+@@ -2254,6 +2265,7 @@ kodi_fireplace_status = _fireplace_endpoints.status
+ kodi_youtube_manifest = _fireplace_endpoints.manifest
+ 
+ ROUTES = {
++    ("POST", "/media/ambient/order"): ambient_media_order,
+     ("GET", "/kodi/youtube/manifest"): kodi_youtube_manifest,
+     ("GET", "/kodi/fireplace"): kodi_fireplace_status,
+     ("POST", "/kodi/fireplace"): kodi_fireplace,
+@@ -2286,6 +2298,7 @@ ROUTES = {
+ }
+ 
+ BODY_ROUTES = {
++    ("POST", "/media/ambient/order"),
+     ("POST", "/kodi/fireplace"),
+     ("POST", "/network/update"),
+     ("POST", "/kodi/text-input"),
+diff --git a/scripts/host/ha_host_ambient_media.py b/scripts/host/ha_host_ambient_media.py
+new file mode 100644
+index 0000000..d588e86
+--- /dev/null
++++ b/scripts/host/ha_host_ambient_media.py
+@@ -0,0 +1,456 @@
++# Copyright (C) 2026 alex-mextner
++"""Shared household media ordering and discovery, with separate content profiles."""
++
++from __future__ import annotations
++
++import html
++import json
++import math
++import random
++import re
++import urllib.parse
++from collections import deque
++from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
++
++if TYPE_CHECKING:
++    from collections.abc import Callable, Iterable, Iterator, Mapping
++
++VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
++CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
++GUINEA_MIN_SECONDS = 60
++GUINEA_MAX_SECONDS = 40 * 60
++GUINEA_MIN_WIDTH = 1920
++GUINEA_TOPIC = re.compile(
++    r"guinea\s*pig|cavy|cavies|морск\w*\s+свин|モルモット", re.IGNORECASE
++)
++GUINEA_BAD = re.compile(
++    r"cat\s*tv|for cats|for dogs|to watch|music|jazz|lo-?fi|piano|sleep sounds|"
++    r"\b360\b|\bvr\b|#?shorts|"
++    r"\bai\b|how to|tips|care guide|guide|mistakes|facts|things you|review|"
++    r"unboxing|diy|cage set ?up|"
++    r"vet\b|sick|died|death|rip\b|vlog|q ?& ?a|storytime|reacts?|reaction|tier list|"
++    r"hamster|rabbit|bunn|mouse|mice|bird|squirrel|turtle|live\s*cam|livestream",
++    re.IGNORECASE,
++)
++NEGATIVE_AUDIO = re.compile(
++    r"\bno\s+(music|talking|narration|voice|voices|ads|bgm)\b|без\s+(музыки|слов)",
++    re.IGNORECASE,
++)
++
++
++GUINEA_TRUSTED_CHANNELS = {
++    "Cavy Calm": "UCeatBLZ56lGmcBisvlIoWPw",
++    "GuineaDad": "UCBnD6FWitIakVK8ID-QGT1A",
++    "Animal ASMR": "UCOBZeasbz1kDUCSuQNUIcaw",
++    "It's Pigs!": "UCVHZ6YNaSLE8fBiKMlIhPDA",
++    "phoenixrisingharley": "UCtGPSSkGUMmC--gahwOUT3Q",
++    "I C Cinnamon": "UCXX2GlzI3xPjp4dwtC1uTCw",
++    "Yummy Celino": "UCc14t-crYpOSUoqJM8k9bLA",
++}
++
++
++class DiscoveryProfile(NamedTuple):
++    """Keep source-specific requests and ranking separate from shared mechanics."""
++
++    name: str
++    queries: tuple[str, ...]
++    channels: tuple[str, ...] = ()
++    seeds: tuple[str, ...] = ()
++    trusted_channel_ids: frozenset[str] = frozenset()
++    four_k_search: bool = False
++    maximum_additions: int = 6
++
++
++GUINEA_PIGS = DiscoveryProfile(
++    name="guinea-pigs",
++    queries=(
++        "guinea pigs eating 4k",
++        "guinea pigs asmr 4k",
++        "guinea pigs eating asmr no talking",
++        "guinea pigs popcorning 4k",
++        "guinea pigs playing 4k",
++        "guinea pig eating vegetables 4k",
++        "baby guinea pigs 4k",
++        "морские свинки едят 4k",
++    ),
++    trusted_channel_ids=frozenset(GUINEA_TRUSTED_CHANNELS.values()),
++    four_k_search=True,
++    maximum_additions=2,
++)
++FIREPLACES = DiscoveryProfile(
++    name="fireplaces",
++    queries=(
++        "real fireplace room no loop camera recording",
++        "English pub fireplace real fire no music",
++        "cabin fireplace full room real recording",
++    ),
++    channels=("UCZpe0xr8vHFKI7JgPH29xGg", "UCflxoE14C6zalJV8s4UXJJA"),
++    seeds=("WEwmnDa2s9k", "nHLrPFCkhN4", "q87NJ-696WM"),
++)
++
++
++def mapping(value: Any) -> dict[str, Any]:
++    """Treat unrecognized public-page containers as missing metadata."""
++    return value if isinstance(value, dict) else {}
++
++
++def objects(value: Any) -> Iterator[dict[str, Any]]:
++    """Visit page objects in provider order without evaluating JavaScript."""
++    pending = deque([value])
++    while pending:
++        item = pending.popleft()
++        if isinstance(item, dict):
++            yield item
++            pending.extend(item.values())
++        elif isinstance(item, list):
++            pending.extend(item)
++
++
++def embedded(page: str, marker: str) -> dict[str, Any]:
++    """Read an embedded JSON assignment with the standard parser."""
++    position = page.find(marker)
++    if position < 0:
++        return {}
++    value, _ = json.JSONDecoder().raw_decode(page[position + len(marker) :].lstrip())
++    return mapping(value)
++
++
++def index_sources(profile: DiscoveryProfile) -> list[str]:
++    """Keep fixed operator feeds and the profile's original search queries."""
++    feeds = [
++        "https://www.youtube.com/feeds/videos.xml?channel_id=" + channel
++        for channel in profile.channels
++    ]
++    suffix = "&sp=EgJwAQ%3D%3D" if profile.four_k_search else ""
++    return feeds + [
++        "https://www.youtube.com/results?hl=en&search_query="
++        + urllib.parse.quote(query)
++        + suffix
++        for query in profile.queries
++    ]
++
++
++def renderer_text(value: Any) -> str:
++    """Treat incomplete provider text as unavailable, never a fabricated title."""
++    runs = mapping(value).get("runs", [])
++    if not isinstance(runs, list) or any(
++        not isinstance(mapping(row).get("text"), str) for row in runs
++    ):
++        return ""
++    return "".join(row["text"] for row in runs).strip()
++
++
++def result_items(
++    initial: dict[str, Any], origin: str, *, limit: int | None = 12
++) -> list[dict[str, str]]:
++    """Read both observed search layouts and deduplicate one index."""
++    found = {}
++    for obj in objects(initial):
++        video, lockup = (
++            mapping(obj.get("videoRenderer")),
++            mapping(obj.get("lockupViewModel")),
++        )
++        ident = video.get("videoId") or lockup.get("contentId") or ""
++        if not isinstance(ident, str) or VIDEO_ID.fullmatch(ident) is None:
++            continue
++        title = renderer_text(video.get("title"))
++        metadata = mapping(
++            mapping(lockup.get("metadata")).get("lockupMetadataViewModel")
++        )
++        fallback = mapping(metadata.get("title")).get("content")
++        if not title and isinstance(fallback, str):
++            title = fallback.strip()
++        channel = renderer_text(video.get("ownerText"))
++        found.setdefault(
++            ident,
++            {"id": ident, "title": title, "channel": channel, "origin": origin},
++        )
++    return list(found.values())[:limit]
++
++
++def _recognized_empty_search(initial: dict[str, Any]) -> bool:
++    """Accept explicit empty results or recognized non-video search results."""
++    for obj in objects(initial):
++        if mapping(obj.get("channelRenderer")).get("channelId"):
++            return True
++        if mapping(obj.get("playlistRenderer")).get("playlistId"):
++            return True
++        value = mapping(mapping(obj.get("messageRenderer")).get("text"))
++        text = renderer_text(value) or value.get("simpleText", "")
++        if isinstance(text, str) and text.casefold().strip().startswith(
++            ("no results found", "no results for")
++        ):
++            return True
++    return False
++
++
++def _search_results(body: str, url: str, limit: int | None) -> list[dict[str, str]]:
++    """Separate provider errors and incomplete roots from empty results."""
++    initial = embedded(body, "ytInitialData =")
++    rows = result_items(initial, url, limit=None)
++    error_alert = any(
++        mapping(obj.get("alertRenderer")).get("type") == "ERROR"
++        for obj in objects(initial)
++    )
++    if error_alert or (not rows and not _recognized_empty_search(initial)):
++        message = "Public search metadata unavailable"
++        raise ValueError(message)
++    return rows[:limit]
++
++
++def scan_index(body: str, url: str, *, limit: int | None = 12) -> list[dict[str, str]]:
++    """Read public RSS/search data without making a playback decision."""
++    if "/feeds/" not in url:
++        return _search_results(body, url, limit)
++    entries = []
++    for entry in re.findall(r"<entry>(.*?)</entry>", body, flags=re.DOTALL):
++        ident = re.search(r"<yt:videoId>([A-Za-z0-9_-]{11})</yt:videoId>", entry)
++        title = re.search(r"<title>(.*?)</title>", entry, flags=re.DOTALL)
++        if ident:
++            entries.append(
++                {
++                    "id": ident[1],
++                    "title": html.unescape(title[1]) if title else ident[1],
++                    "origin": url,
++                }
++            )
++    return entries[:limit]
++
++
++def cursor_value(value: Any, count: int) -> int:
++    """Accept only a bounded integer cursor from an earlier run."""
++    return value % count if count and type(value) is int and value >= 0 else 0
++
++
++def select_unseen(
++    groups: list[list[dict[str, str]]],
++    known: set[str],
++    *,
++    limit: int | None,
++    cursor: int = 0,
++) -> list[dict[str, str]]:
++    """Take one unseen ID per origin; known, rejected and shared IDs cost no turn."""
++    offset = cursor_value(cursor, len(groups))
++    ordered = groups[offset:] + groups[:offset]
++    pending = deque(iter(group) for group in ordered)
++    seen, selected = set(known), []
++    while pending and (limit is None or len(selected) < limit):
++        origin = pending.popleft()
++        item = next(
++            (
++                row
++                for row in origin
++                if isinstance(row.get("id"), str)
++                and VIDEO_ID.fullmatch(row["id"])
++                and row["id"] not in seen
++            ),
++            None,
++        )
++        if item is None:
++            continue
++        seen.add(item["id"])
++        selected.append(item)
++        pending.append(origin)
++    return selected
++
++
++def duration_seconds(details: dict[str, Any]) -> int:
++    """Reject invalid native metadata rather than inventing a usable duration."""
++    raw = details.get("lengthSeconds")
++    if raw is None or raw == "":
++        return 0
++    if type(raw) not in {str, int}:
++        message = "Unexpected duration metadata type"
++        raise ValueError(message)
++    value = int(raw)
++    if value < 0:
++        message = "Negative duration metadata"
++        raise ValueError(message)
++    return value
++
++
++def video_metadata(player: dict[str, Any]) -> dict[str, Any]:
++    """Normalize the actual player metadata used by the guinea-pig consumer."""
++    details = mapping(player.get("videoDetails"))
++    description = details.get("shortDescription", "")
++    if not isinstance(description, str):
++        message = "Unexpected description metadata type"
++        raise TypeError(message)
++    formats = mapping(player.get("streamingData")).get("adaptiveFormats", [])
++    usable = [
++        row
++        for row in formats
++        if isinstance(row, dict)
++        and type(row.get("width")) is int
++        and type(row.get("height")) is int
++    ]
++    best = max(usable, key=lambda row: row["width"] * row["height"], default={})
++    tracks = mapping(
++        mapping(player.get("captions")).get("playerCaptionsTracklistRenderer")
++    ).get("captionTracks", [])
++    return {
++        "ok": mapping(player.get("playabilityStatus")).get("status") == "OK",
++        "title": details.get("title", ""),
++        "channel": details.get("author", ""),
++        "channel_id": details.get("channelId", ""),
++        "desc": description,
++        "live": bool(details.get("isLiveContent")),
++        "secs": duration_seconds(details),
++        "views": int(details.get("viewCount") or 0),
++        "w": best.get("width", 0),
++        "h": best.get("height", 0),
++        "asr": any(mapping(track).get("kind") == "asr" for track in tracks),
++    }
++
++
++def guinea_title_allowed(title: str) -> bool:
++    """Retain the existing topic requirement and title exclusions."""
++    return bool(
++        GUINEA_TOPIC.search(title)
++        and not GUINEA_BAD.search(NEGATIVE_AUDIO.sub(" ", title))
++    )
++
++
++def guinea_verdict(info: dict[str, Any]) -> str | None:  # noqa: PLR0911
++    """Preserve the deployed 1-40 minute, horizontal, quiet-video policy."""
++    raw_text = info["title"] + " " + info["desc"][:400]
++    no_speech = bool(
++        re.search(r"no talking|no narration|no voice", raw_text, re.IGNORECASE)
++    )
++    title, desc = (NEGATIVE_AUDIO.sub(" ", info[key]) for key in ("title", "desc"))
++    text = title + " " + desc[:400]
++    trusted = info.get("channel_id") in GUINEA_PIGS.trusted_channel_ids
++    if not info["ok"] or info["live"]:
++        return "not playable/live"
++    if not GUINEA_MIN_SECONDS <= info["secs"] <= GUINEA_MAX_SECONDS:
++        return f"length {info['secs']}s"
++    if info["w"] < GUINEA_MIN_WIDTH or info["w"] <= info["h"]:
++        return f"size {info['w']}x{info['h']}"
++    if not GUINEA_TOPIC.search(title):
++        return "not about guinea pigs"
++    if GUINEA_BAD.search(title) or (not trusted and GUINEA_BAD.search(text)):
++        return "bad keyword"
++    if info["asr"] and not trusted and not no_speech:
++        return "speech detected"
++    return None
++
++
++def rank(profile: DiscoveryProfile, info: dict[str, Any]) -> tuple[bool, int]:
++    """Keep trusted-operator priority and descending views; do not impose quotas."""
++    return info.get("channel_id") in profile.trusted_channel_ids, info["views"]
++
++
++def creator_discloses_ai(initial: dict[str, Any]) -> bool:
++    """Recognize explicit provider disclosure without treating absence as proof."""
++    for obj in objects(initial):
++        section = mapping(obj.get("howThisWasMadeSectionViewModel"))
++        header = mapping(section.get("bodyHeader")).get("content", "")
++        if isinstance(header, str) and header.casefold() in {
++            "made with ai",
++            "altered or synthetic content",
++        }:
++            return True
++    return False
++
++
++Item = TypeVar("Item")
++SHOWS_ALPHA = 1.5
++MAX_SHOWS = 1_000_000_000
++
++
++def _uniform() -> float:
++    """Use the same nonzero uniform grid as the deployed HA template."""
++    return random.randrange(1, 100000) / 100000  # noqa: S311 - media order only
++
++
++def _weighted_key(
++    ident: str,
++    shows: Mapping[str, int],
++    multipliers: Mapping[str, float] | None,
++    draw: Callable[[], float],
++) -> float:
++    """Validate one recording's inputs in the original draw order."""
++    count = shows.get(ident, 0)
++    if type(count) is not int or not 0 <= count <= MAX_SHOWS:
++        message = "Invalid media show count"
++        raise ValueError(message)
++    uniform = draw()
++    if type(uniform) not in {int, float} or not 0 < uniform < 1:
++        message = "Invalid media ordering draw"
++        raise ValueError(message)
++    multiplier = 1 if multipliers is None else multipliers.get(ident, 1)
++    if (
++        type(multiplier) not in {int, float}
++        or not math.isfinite(multiplier)
++        or multiplier <= 0
++    ):
++        message = "Invalid media preference multiplier"
++        raise ValueError(message)
++    key = math.log(uniform) * (1 + count) ** SHOWS_ALPHA / multiplier
++    if not math.isfinite(key):
++        message = "Unrepresentable media ordering weight"
++        raise ValueError(message)
++    return key
++
++
++def weighted_order(  # noqa: UP047 - keep standalone host Python compatibility
++    items: Iterable[Item],
++    shows: Mapping[str, int],
++    *,
++    identity: Callable[[Item], str],
++    multipliers: Mapping[str, float] | None = None,
++    draw: Callable[[], float] = _uniform,
++) -> list[Item]:
++    """
++    Order distinct recordings by 1/(1+shows)^1.5 without replacement.
++
++    Efraimidis-Spirakis keys are log(U) * (1+shows)^1.5, descending.
++    Optional positive multipliers apply caller-owned preferences to the weight.
++    The caller owns eligibility, counts, persistence and playback confirmation.
++    """
++    ranked, seen = [], set()
++    for item in items:
++        ident = identity(item)
++        if not isinstance(ident, str) or not ident:
++            message = "Invalid media identity"
++            raise ValueError(message)
++        if ident in seen:
++            continue
++        seen.add(ident)
++        key = _weighted_key(ident, shows, multipliers, draw)
++        ranked.append((key, item))
++    ranked.sort(key=lambda row: row[0], reverse=True)
++    return [item for _, item in ranked]
++
++
++MAX_ORDER_ITEMS = 512
++
++
++def order_request(payload: dict[str, Any]) -> dict[str, Any]:
++    """Return a bounded pure permutation for the existing guinea HA script."""
++    items = payload.get("items")
++    if (
++        set(payload) != {"items"}
++        or not isinstance(items, list)
++        or len(items) > MAX_ORDER_ITEMS
++    ):
++        message = "Invalid ambient order request"
++        raise ValueError(message)
++    counts = {}
++    for row in items:
++        if (
++            not isinstance(row, dict)
++            or set(row) != {"id", "n"}
++            or not isinstance(row["id"], str)
++            or VIDEO_ID.fullmatch(row["id"]) is None
++            or type(row["n"]) is not int
++            or not 0 <= row["n"] <= MAX_SHOWS
++        ):
++            message = "Invalid ambient order item"
++            raise ValueError(message)
++        counts[row["id"]] = max(counts.get(row["id"], 0), row["n"])
++    rows = [{"id": ident, "n": count} for ident, count in counts.items()]
++    return {
++        "protocol": 1,
++        "order": weighted_order(rows, counts, identity=lambda row: row["id"]),
++    }
+diff --git a/scripts/host/ha_host_bundle.py b/scripts/host/ha_host_bundle.py
+index 3946ee0..ce6ce9c 100644
+--- a/scripts/host/ha_host_bundle.py
++++ b/scripts/host/ha_host_bundle.py
+@@ -20,6 +20,7 @@ WRITABLE_BY_OTHERS = 0o022
+ # These standalone core modules intentionally load each other by explicit file
+ # specs. Validate their whole direct closure before the first spec can execute.
+ FIREPLACE_SPECS = (
++    "ha_host_ambient_media",
+     "ha_kodi_fireplace",
+     "ha_kodi_fireplace_rotation",
+     "ha_kodi_fireplace_events",
+diff --git a/scripts/host/ha_host_fireplace.py b/scripts/host/ha_host_fireplace.py
+index 2fd3b4d..0c44325 100644
+--- a/scripts/host/ha_host_fireplace.py
++++ b/scripts/host/ha_host_fireplace.py
+@@ -205,6 +205,8 @@ class FireplaceEndpoints:
+             self._validate_request(payload)
+             controller = self.controller()
+             return getattr(controller, action)(payload.get("request_id"))
++        if action == "status" and set(payload) == {"action"}:
++            return self.controller().fresh_status()
+         if action == "stop" and set(payload) == {"action"}:
+             return self.controller().stop()
+         if action in {"favorite", "exclude", "normal"}:
+diff --git a/scripts/host/ha_host_http.py b/scripts/host/ha_host_http.py
+index 36d45ff..970b03e 100644
+--- a/scripts/host/ha_host_http.py
++++ b/scripts/host/ha_host_http.py
+@@ -26,7 +26,10 @@ def _require_cast_body(*, condition: bool) -> None:
+ 
+ 
+ def _read_cast_body(
+-    handler: BaseHTTPRequestHandler, error_type: type[Exception]
++    handler: BaseHTTPRequestHandler,
++    error_type: type[Exception],
++    *,
++    message: str = "invalid_cast_body",
+ ) -> dict[str, Any]:
+     try:
+         length = int(handler.headers.get("Content-Length", "0"))
+@@ -40,7 +43,6 @@ def _read_cast_body(
+         value = json.loads(raw)
+         _require_cast_body(condition=isinstance(value, dict))
+     except (ValueError, TypeError, OSError) as error:
+-        message = "invalid_cast_body"
+         raise error_type(message) from error
+     return value
+ 
+@@ -92,6 +94,12 @@ def _dispatch(
+     query: str,
+ ) -> tuple[int, str | None]:
+     """Preserve core route responses and bound only the new media protocols."""
++    if route_key == ("POST", "/media/ambient/order"):
++        body = _read_cast_body(
++            handler, host["InvalidInput"], message="invalid_ambient_body"
++        )
++        _send_result(handler, route_key, route(body))
++        return 200, None
+     response = host.get("_route_response")
+     if response is not None and not route_key[1].startswith(
+         ("/kodi/cast", "/kodi/airplay")
+diff --git a/scripts/host/ha_kodi_fireplace_events.py b/scripts/host/ha_kodi_fireplace_events.py
+index ecbb520..4a51168 100644
+--- a/scripts/host/ha_kodi_fireplace_events.py
++++ b/scripts/host/ha_kodi_fireplace_events.py
+@@ -1,3 +1,4 @@
++# Copyright (c) 2026 alex-mextner
+ """Native lifecycle and bounded recovery for a durable fireplace controller."""
+ 
+ from __future__ import annotations
+@@ -584,6 +585,7 @@ class FireplaceEvents:
+             identity, event
+         ):
+             return
++        self._policy.record_started(identity["content_id"], identity["attempt_id"])
+         identity.update(
+             autoplay_armed=True,
+             autoplay_paused=proof["state"] == "paused",
+diff --git a/scripts/host/ha_kodi_fireplace_policy.py b/scripts/host/ha_kodi_fireplace_policy.py
+index f2459f2..7ef508b 100644
+--- a/scripts/host/ha_kodi_fireplace_policy.py
++++ b/scripts/host/ha_kodi_fireplace_policy.py
+@@ -11,7 +11,7 @@ import stat
+ import time
+ from datetime import date, datetime
+ from typing import TYPE_CHECKING, Any
+-from uuid import uuid4
++from uuid import UUID, uuid4
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Callable
+@@ -20,6 +20,7 @@ if TYPE_CHECKING:
+ REPLAY_INTERVAL = 3600.0
+ CONTENT_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
+ PREFERENCES = {"normal", "favorite", "exclude"}
++MAX_SHOWS = 1_000_000_000
+ 
+ 
+ def _recurrence_allowed(value: Any) -> bool:
+@@ -119,6 +120,9 @@ class SourcePolicy:
+         self.history: dict[str, float] = {}
+         self._reservations: dict[str, str] = {}
+         self.preferences: dict[str, str] = {}
++        self.shows: dict[str, int] = {}
++        self.last_counted_attempt: dict[str, str] = {}
++        self.cycle: list[str] = []
+         if not path.exists():
+             return
+         value = json.loads(path.read_text())
+@@ -145,12 +149,60 @@ class SourcePolicy:
+             error_message = "invalid_preferences"
+             raise ValueError(error_message)
+         self.history, self.preferences = history, preferences
++        self._load_rotation(value)
++
++    @staticmethod
++    def _valid_attempt(value: Any) -> bool:
++        try:
++            return isinstance(value, str) and str(UUID(value)) == value
++        except ValueError:
++            return False
++
++    @staticmethod
++    def _valid_cycle(value: Any) -> bool:
++        return (
++            isinstance(value, list)
++            and all(
++                isinstance(item, str) and CONTENT_ID.fullmatch(item) for item in value
++            )
++            and len(value) == len(set(value))
++        )
++
++    def _load_rotation(self, value: dict[str, Any]) -> None:
++        shows = value.get("shows", {})
++        attempts = value.get("last_counted_attempt", {})
++        cycle = value.get("cycle", [])
++        if (
++            not isinstance(shows, dict)
++            or any(
++                not CONTENT_ID.fullmatch(content)
++                or type(count) is not int
++                or not 0 <= count <= MAX_SHOWS
++                for content, count in shows.items()
++            )
++            or not isinstance(attempts, dict)
++            or any(
++                not CONTENT_ID.fullmatch(content) or not self._valid_attempt(attempt)
++                for content, attempt in attempts.items()
++            )
++            or not self._valid_cycle(cycle)
++        ):
++            error_message = "invalid_rotation_policy"
++            raise ValueError(error_message)
++        self.shows, self.last_counted_attempt, self.cycle = shows, attempts, cycle
+ 
+     def save(self) -> None:
+         """Atomically retain both preferences and recording cooldowns."""
+         self.writer(
+             self.path,
+-            {"version": 1, "history": self.history, "preferences": self.preferences},
++            {
++                "version": 1,
++                "history": self.history,
++                "preferences": self.preferences,
++                "shows": self.shows,
++                "last_counted_attempt": self.last_counted_attempt,
++                "cycle": self.cycle,
++            },
+         )
+ 
+     def eligible(self, source: dict[str, Any], *, cooldown: bool = True) -> bool:
+@@ -161,19 +213,69 @@ class SourcePolicy:
+             not cooldown or stamp is None or self.clock() - stamp >= REPLAY_INTERVAL
+         )
+ 
+-    def remember(self, content: str) -> tuple[float | None, str]:
++    def replace_cycle(self, contents: list[str]) -> None:
++        """Persist one permutation before preparing any of its recordings."""
++        if not self._valid_cycle(contents):
++            error_message = "invalid_rotation_cycle"
++            raise ValueError(error_message)
++        previous = self.cycle
++        self.cycle = list(contents)
++        try:
++            self.save()
++        except Exception:
++            self.cycle = previous
++            raise
++
++    def consume(self, content: str) -> None:
++        """Advance past an unavailable recording without inventing a show."""
++        if content in self.cycle:
++            self.replace_cycle([item for item in self.cycle if item != content])
++
++    def record_started(self, content: str, attempt: str) -> bool:
++        """Count one native-confirmed generation with atomic crash deduplication."""
++        if not CONTENT_ID.fullmatch(content) or not self._valid_attempt(attempt):
++            error_message = "invalid_native_count"
++            raise ValueError(error_message)
++        if self.last_counted_attempt.get(content) == attempt:
++            return False
++        previous_count = self.shows.get(content)
++        previous_attempt = self.last_counted_attempt.get(content)
++        self.shows[content] = min(MAX_SHOWS, (previous_count or 0) + 1)
++        self.last_counted_attempt[content] = attempt
++        try:
++            self.save()
++        except Exception:
++            for target, previous in (
++                (self.shows, previous_count),
++                (self.last_counted_attempt, previous_attempt),
++            ):
++                if previous is None:
++                    target.pop(content, None)
++                else:
++                    target[content] = previous
++            raise
++        return True
++
++    def remember(
++        self, content: str, *, consume: bool = False
++    ) -> tuple[float | None, str, list[str] | None]:
+         """Reserve footage durably; retain a token for proven no-dispatch rollback."""
+         previous = self.history.get(content)
+         token = uuid4().hex
+         self.history[content] = self.clock()
++        previous_cycle = list(self.cycle) if consume else None
++        if consume:
++            self.cycle = [item for item in self.cycle if item != content]
+         self._reservations[content] = token
+         try:
+             self.save()
+         except Exception:
+             self._restore_history(content, previous)
++            if previous_cycle is not None:
++                self.cycle = previous_cycle
+             self._reservations.pop(content, None)
+             raise
+-        return previous, token
++        return previous, token, previous_cycle
+ 
+     def _restore_history(self, content: str, previous: float | None) -> None:
+         if previous is None:
+@@ -181,17 +283,22 @@ class SourcePolicy:
+         else:
+             self.history[content] = previous
+ 
+-    def release(self, content: str, reservation: tuple[float | None, str]) -> None:
++    def release(
++        self, content: str, reservation: tuple[float | None, str, list[str] | None]
++    ) -> None:
+         """Undo only this reservation when native Open definitely never ran."""
+-        previous, token = reservation
++        previous, token, previous_cycle = reservation
+         if self._reservations.get(content) != token:
+             return
+-        reserved = self.history.get(content)
++        reserved, reserved_cycle = self.history.get(content), self.cycle
+         self._restore_history(content, previous)
++        if previous_cycle is not None:
++            self.cycle = previous_cycle
+         try:
+             self.save()
+         except Exception:
+             self._restore_history(content, reserved)
++            self.cycle = reserved_cycle
+             raise
+         self._reservations.pop(content, None)
+ 
+diff --git a/scripts/host/ha_kodi_fireplace_rotation.py b/scripts/host/ha_kodi_fireplace_rotation.py
+index b13ba96..5247b22 100644
+--- a/scripts/host/ha_kodi_fireplace_rotation.py
++++ b/scripts/host/ha_kodi_fireplace_rotation.py
+@@ -9,7 +9,6 @@ import json
+ import logging
+ import os
+ import queue
+-import random
+ import re
+ import signal
+ import stat
+@@ -31,6 +30,7 @@ YOUTUBE_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
+ VIRTUAL_FILE = "/__ha_verified_fireplace__"
+ MINIMUM_CATALOG_SOURCES = 2
+ OBSERVATION_MAX_AGE_SECONDS = 5.0
++FRESH_STATUS_TIMEOUT = 2.0
+ PROGRESS_MAX_AGE_SECONDS = 5.0
+ SOURCE_PREPARATION_TIMEOUT = 45.0
+ NATIVE_STARTUP_TIMEOUT = 45.0
+@@ -48,6 +48,12 @@ _policy_spec = importlib.util.spec_from_file_location(
+ _policy = importlib.util.module_from_spec(_policy_spec)
+ _policy_spec.loader.exec_module(_policy)
+ 
++_ambient_spec = importlib.util.spec_from_file_location(
++    "ha_host_ambient_media", Path(__file__).with_name("ha_host_ambient_media.py")
++)
++_ambient = importlib.util.module_from_spec(_ambient_spec)
++_ambient_spec.loader.exec_module(_ambient)
++
+ 
+ def utc() -> str:
+     """Return the current UTC instant in the receipt timestamp format."""
+@@ -295,6 +301,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         progress_interval: float = 0.25,
+         chooser: Callable[[list[dict[str, Any]]], None] | None = None,
+         wall_clock: Callable[[], float] = time.time,
++        draw: Callable[[], float] | None = None,
+         before_open: Callable[[float, Callable[[], None]], None] | None = None,
+         **owner_options: Any,
+     ) -> None:
+@@ -322,10 +329,15 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         )
+         self._ids = {source["id"] for source in self._sources}
+         self._resolver = resolver
+-        self._shuffle = chooser or random.SystemRandom().shuffle
++        self._shuffle = chooser
++        # Preserve the deterministic chooser seam for existing native fixtures;
++        # production uses the same nonzero random grid as the guinea-pig script.
++        self._draw = draw or ((lambda: 0.5) if chooser is not None else None)
+         self._timeout, self._poll = operation_timeout, poll_interval
+         self._progress_interval, self._auto_monitor = progress_interval, auto_monitor
+         self._lock, self._snapshot_lock = threading.RLock(), threading.Lock()
++        self._observation_ready = threading.Condition(self._snapshot_lock)
++        self._snapshot_observed_since = None
+         self._cancel_lock = threading.Lock()
+         self._monitor_lock = threading.Lock()
+         self._closing, self._cancelled = threading.Event(), threading.Event()
+@@ -519,8 +531,10 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         }
+ 
+     def _publish(self, value: dict[str, Any]) -> dict[str, Any]:
+-        with self._snapshot_lock:
++        with self._observation_ready:
+             self._snapshot = dict(value)
++            self._snapshot_observed_since = None
++            self._observation_ready.notify_all()
+         return dict(value)
+ 
+     def status(self) -> dict[str, Any]:
+@@ -536,6 +550,50 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+             value.update(state="unknown", progressing=False, error="stale_observation")
+         return value
+ 
++    def fresh_status(self) -> dict[str, Any]:
++        """Wait up to two seconds for this request's new native observation."""
++        started = time.monotonic()
++        if (
++            self._load_error
++            or self._power_fenced
++            or self._closing.is_set()
++            or not self._recovery_pending()
++        ):
++            return self.status()
++        self.request_observation()
++        deadline = started + FRESH_STATUS_TIMEOUT
++        with self._observation_ready:
++            while (
++                self._snapshot_observed_since is None
++                or self._snapshot_observed_since < started
++            ):
++                remaining = deadline - time.monotonic()
++                if remaining <= 0 or self._power_fenced or self._closing.is_set():
++                    break
++                self._observation_ready.wait(remaining)
++            fresh = (
++                self._snapshot_observed_since is not None
++                and self._snapshot_observed_since >= started
++            )
++        value = self.status()
++        if not fresh and value["state"] not in {"idle", "error"}:
++            value.update(
++                state="unknown", progressing=False, error="observation_pending"
++            )
++        return value
++
++    def _complete_observation(
++        self, value: dict[str, Any], started: float, sequence: int
++    ) -> dict[str, Any]:
++        """Mark only a new, still-current native read as ready for HTTP refresh."""
++        with self._cancel_lock:
++            if self._observation_current(sequence):
++                with self._observation_ready:
++                    if self._snapshot == value:
++                        self._snapshot_observed_since = started
++                        self._observation_ready.notify_all()
++        return value
++
+     def _store(self) -> None:
+         if self._load_error:
+             raise self.Error(self._load_error)
+@@ -723,7 +781,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         content = self._pending["content_id"]
+         try:
+             self._check_deadline(deadline)
+-            reservation = self._policy.remember(content)
++            reservation = self._policy.remember(content, consume=True)
+             self._check_deadline(deadline)
+             self._check_fallback_intent(deadline)
+             self._check_required_file(deadline)
+@@ -977,8 +1035,6 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         ]
+         if not automatic:
+             eligible = self._prefer_other_recording(eligible, last_content)
+-        self._shuffle(eligible)
+-        eligible.sort(key=self._candidate_priority)
+         return eligible
+ 
+     def _last_recording_content(self) -> str | None:
+@@ -999,11 +1055,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         ]
+         return alternatives or eligible
+ 
+-    def _candidate_priority(self, item: dict[str, Any]) -> tuple[bool, float, bool]:
+-        content = item["content_id"]
+-        stamp = self._policy.history.get(content)
+-        # The choice belongs to the footage, including an independently
+-        # verified local cache. A URL-only bonus would bypass the local alias.
++    def _content_multiplier(self, content: str) -> float:
++        """Apply an explicit preference to the recording and all local aliases."""
+         selected = any(
+             _policy.admitted(source)
+             and source["content_id"] == content
+@@ -1012,14 +1065,52 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         )
+         default = "favorite" if selected else "normal"
+         favorite = self._policy.preferences.get(content, default) == "favorite"
+-        # Unseen footage stays first. Explicit choices receive favorite priority
+-        # until the owner changes that preference. The one-hour bonus cannot
+-        # starve footage which has not played or was played much longer ago.
+-        return (
+-            stamp is not None,
+-            (stamp or 0) - (_policy.REPLAY_INTERVAL if favorite else 0),
+-            item["kind"] != "local",
+-        )
++        return 2.0 if favorite else 1.0
++
++    def _cycle_candidates(
++        self, *, new_cycle: bool, excluded: set[str] | None = None
++    ) -> list[dict[str, Any]]:
++        """Consume one durable ES permutation; keep aliases inside its position."""
++        groups: dict[str, list[dict[str, Any]]] = {}
++        for source in self._candidates():
++            if excluded is None or source["content_id"] not in excluded:
++                groups.setdefault(source["content_id"], []).append(source)
++        if not groups:
++            return []
++        remaining = [content for content in self._policy.cycle if content in groups]
++        if new_cycle or not remaining:
++            rows = [{"content_id": content} for content in groups]
++            if self._shuffle is not None:
++                self._shuffle(rows)
++            # History only breaks exactly equal ES keys. Never sort the weighted
++            # result: doing so would erase the shared rarely-shown preference.
++            rows.sort(
++                key=lambda row: (
++                    row["content_id"] in self._policy.history,
++                    self._policy.history.get(row["content_id"], 0),
++                )
++            )
++            options = {"draw": self._draw} if self._draw is not None else {}
++            ranked = _ambient.weighted_order(
++                rows,
++                self._policy.shows,
++                identity=lambda row: row["content_id"],
++                multipliers={
++                    content: self._content_multiplier(content) for content in groups
++                },
++                **options,
++            )
++            remaining = [row["content_id"] for row in ranked]
++        self._check_cancelled()
++        if remaining != self._policy.cycle:
++            self._policy.replace_cycle(remaining)
++        return [
++            source
++            for content in remaining
++            for source in sorted(
++                groups[content], key=lambda row: row["kind"] != "local"
++            )
++        ]
+ 
+     def preflight(self, request_id: str | None = None) -> dict[str, Any]:
+         """Check admission before any device power intent or Kodi RPC."""
+@@ -1381,39 +1472,65 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         deadline: float,
+     ) -> dict[str, Any]:
+         resolution_timed_out = opened_source = False
+-        dispatched_content = set()
++        dispatched_content, attempted_content = set(), set()
+         candidates = list(candidates)
+-        for index in range(len(candidates)):
+-            source = candidates[index]
++        # One exhausted remainder may lead to one fresh full draw. Both passes
++        # retain the original deadline and never retry attempted footage.
++        for cycle_pass in range(2):
++            for index in range(len(candidates)):
++                source = candidates[index]
++                self._check_cancelled()
++                if time.monotonic() >= deadline:
++                    break
++                if source[
++                    "content_id"
++                ] in dispatched_content or not self._policy.eligible(
++                    source, cooldown=self._automatic_epoch is not None
++                ):
++                    continue
++                source, resolve_until = self._preparation_slot(
++                    candidates, index, dispatched_content, deadline
++                )
++                attempted_content.add(source["content_id"])
++                try:
++                    self._prepare(
++                        source, request, deadline, resolve_until=resolve_until
++                    )
++                    opened = self._open_owned(deadline)
++                except SourceUnavailable as error:
++                    # A pause or seek may cancel the actual local digest or
++                    # resolver. That is not evidence that this recording failed.
++                    self._check_cancelled()
++                    resolution_timed_out |= isinstance(
++                        error, SourceResolutionTimeoutError
++                    )
++                    self._cancel_attempt()
++                    if not any(
++                        item["content_id"] == source["content_id"]
++                        for item in candidates[index + 1 :]
++                    ):
++                        self._policy.consume(source["content_id"])
++                    continue
++                opened_source = True
++                dispatched_content.add(source["content_id"])
++                value = self._await_progress(
++                    opened,
++                    deadline,
++                    final=not self._has_remaining_candidate(
++                        candidates[index + 1 :], dispatched_content
++                    ),
++                )
++                if value is not None:
++                    return value
++                self._publish(starting)
+             self._check_cancelled()
+-            if time.monotonic() >= deadline:
++            if cycle_pass or time.monotonic() >= deadline:
+                 break
+-            if source["content_id"] in dispatched_content or not self._policy.eligible(
+-                source, cooldown=self._automatic_epoch is not None
+-            ):
+-                continue
+-            source, resolve_until = self._preparation_slot(
+-                candidates, index, dispatched_content, deadline
++            candidates = self._cycle_candidates(
++                new_cycle=False, excluded=attempted_content
+             )
+-            try:
+-                self._prepare(source, request, deadline, resolve_until=resolve_until)
+-                opened = self._open_owned(deadline)
+-            except SourceUnavailable as error:
+-                resolution_timed_out |= isinstance(error, SourceResolutionTimeoutError)
+-                self._cancel_attempt()
+-                continue
+-            opened_source = True
+-            dispatched_content.add(source["content_id"])
+-            value = self._await_progress(
+-                opened,
+-                deadline,
+-                final=not self._has_remaining_candidate(
+-                    candidates[index + 1 :], dispatched_content
+-                ),
+-            )
+-            if value is not None:
+-                return value
+-            self._publish(starting)
++            if not candidates:
++                break
+         self._check_cancelled()
+         error_message = (
+             "source_resolution_timeout"
+@@ -1497,6 +1614,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+                         "launch_started_at": utc(),
+                     },
+                     deadline,
++                    new_cycle=automatic is None and not require_owned,
+                 )
+         finally:
+             with self._cancel_lock:
+@@ -1520,13 +1638,13 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+         return self.start(request_id, require_owned=True)
+ 
+     def _start_request(
+-        self, request: dict[str, Any], deadline: float
++        self, request: dict[str, Any], deadline: float, *, new_cycle: bool
+     ) -> dict[str, Any]:
+         # Keep admitted errors inside correlated failure publication.
+         try:
+             if self._closing.is_set() or self._load_error:
+                 raise self.Error(self._load_error or "stopped")  # noqa: TRY301
+-            candidates = self._candidates()
++            candidates = self._cycle_candidates(new_cycle=new_cycle)
+             self._failed_request = False
+             self._fallback_repeat = self._auto_idle_repeat
+             self._launching, self._opening = True, False
+@@ -1734,6 +1852,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+             or not self._lock.acquire(blocking=False)
+         ):
+             return self.status()
++        started = time.monotonic()
+         try:
+             with self._cancel_lock:
+                 sequence = self._intent_seq
+@@ -1745,10 +1864,12 @@ class RotatingFireplaceController(_events.FireplaceEvents):
+                 else self._owner.observe()
+             )
+             if not self._settle_unleased(proof):
+-                return self._unresolved_opening()
+-            if self._cleanup_identity() is not None and not proof["owned"]:
+-                proof = self._owner.observe()
+-            return self._finish_observation(proof, sequence)
++                value = self._unresolved_opening()
++            else:
++                if self._cleanup_identity() is not None and not proof["owned"]:
++                    proof = self._owner.observe()
++                value = self._finish_observation(proof, sequence)
++            return self._complete_observation(value, started, sequence)
+         # Contain every callback failure as bounded, non-secret evidence.
+         except Exception:  # noqa: BLE001
+             with self._cancel_lock:
+diff --git a/tests/ekf_appliances/test_host_publication_contract.py b/tests/ekf_appliances/test_host_publication_contract.py
+index 52cb2a9..df4aa2d 100644
+--- a/tests/ekf_appliances/test_host_publication_contract.py
++++ b/tests/ekf_appliances/test_host_publication_contract.py
+@@ -232,6 +232,7 @@ class HostPublicationContracts(unittest.TestCase):
+                 "ha_kodi_youtube_resolve.py",
+                 "kodi_fireplaces.json",
+                 "ha_host_bundle.py",
++                "ha_host_ambient_media.py",
+                 "ha_host_http.py",
+                 "ha_host_media_intent.py",
+                 "ha_host_airplay_intent.py",
+diff --git a/tests/fireplace_media/fixtures/guinea-pig-playback-before.json b/tests/fireplace_media/fixtures/guinea-pig-playback-before.json
+new file mode 100644
+index 0000000..9a30927
+--- /dev/null
++++ b/tests/fireplace_media/fixtures/guinea-pig-playback-before.json
+@@ -0,0 +1,127 @@
++{
++  "alias": "Морские свинки на проекторе",
++  "description": "Включает проектор и Kodi и ставит в очередь все видео из todo.morskie_svinki в взвешенно-случайном порядке: вес = 1/(1+показы)^1.5, перестановка Эфраимидиса–Спиракиса (ключ = ln(u)·(1+показы)^1.5, по убыванию). Редко показанные чаще оказываются в начале. Показы считает автоматизация «Морские свинки — счётчик показов».",
++  "icon": "mdi:rodent",
++  "mode": "single",
++  "sequence": [
++    {
++      "action": "todo.get_items",
++      "target": {
++        "entity_id": "todo.morskie_svinki"
++      },
++      "data": {
++        "status": "needs_action"
++      },
++      "response_variable": "pigs"
++    },
++    {
++      "variables": {
++        "alpha": 1.5,
++        "entries": "{% set ns = namespace(e=[]) %}{% for i in pigs['todo.morskie_svinki']['items'] %}{% set d = i.description or '' %}{% set m = d | regex_findall('youtube:([A-Za-z0-9_-]{11})') %}{% if m %}{% set n = (d | regex_findall('shows: *([0-9]+)') | first | default(0)) | int %}{% set u = (range(1, 100000) | random) / 100000 %}{% set ns.e = ns.e + [{'k': (u | log) * ((1 + n) ** alpha), 'id': m[0], 'n': n}] %}{% endif %}{% endfor %}{{ ns.e | sort(attribute='k', reverse=true) | list }}",
++        "files": "{% set ns = namespace(f=[]) %}{% for e in entries %}{% set ns.f = ns.f + [{'file': 'plugin://plugin.video.youtube/play/?video_id=' ~ e.id}] %}{% endfor %}{{ ns.f }}"
++      }
++    },
++    {
++      "if": "{{ files | count == 0 }}",
++      "then": [
++        {
++          "stop": "Список морских свинок пуст",
++          "error": true
++        }
++      ]
++    },
++    {
++      "action": "script.projector_start_for_playback",
++      "response_variable": "projector_start"
++    },
++    {
++      "if": "{{ projector_start.ready | default(false) is not sameas true }}",
++      "then": [
++        {
++          "stop": "Проектор не включился",
++          "error": true
++        }
++      ]
++    },
++    {
++      "wait_template": "{{ is_state('binary_sensor.projector_hdmi_connected', 'on') and states('media_player.home') in ['on', 'idle', 'paused', 'playing'] }}",
++      "timeout": "00:02:00",
++      "continue_on_timeout": true
++    },
++    {
++      "if": "{{ not wait.completed }}",
++      "then": [
++        {
++          "stop": "Kodi на проекторе не запустился",
++          "error": true
++        }
++      ]
++    },
++    {
++      "if": "{{ states('media_player.home') in ['playing', 'paused'] }}",
++      "then": [
++        {
++          "action": "media_player.media_stop",
++          "target": {
++            "entity_id": "media_player.home"
++          }
++        },
++        {
++          "wait_template": "{{ states('media_player.home') not in ['playing', 'paused'] }}",
++          "timeout": "00:00:10",
++          "continue_on_timeout": true
++        },
++        {
++          "delay": "00:00:01"
++        }
++      ]
++    },
++    {
++      "action": "kodi.call_method",
++      "target": {
++        "entity_id": "media_player.home"
++      },
++      "data": {
++        "method": "Playlist.Clear",
++        "playlistid": 1
++      }
++    },
++    {
++      "action": "kodi.call_method",
++      "target": {
++        "entity_id": "media_player.home"
++      },
++      "data": {
++        "method": "Playlist.Add",
++        "playlistid": 1,
++        "item": "{{ files }}"
++      }
++    },
++    {
++      "action": "kodi.call_method",
++      "target": {
++        "entity_id": "media_player.home"
++      },
++      "data": {
++        "method": "Player.Open",
++        "item": {
++          "playlistid": 1,
++          "position": 0
++        },
++        "options": {
++          "shuffled": false,
++          "repeat": "all"
++        }
++      }
++    },
++    {
++      "variables": {
++        "order_out": "{{ {'order': entries} }}"
++      }
++    },
++    {
++      "stop": "ok",
++      "response_variable": "order_out"
++    }
++  ]
++}
+diff --git a/tests/fireplace_media/test_discover_fireplace_media.py b/tests/fireplace_media/test_discover_fireplace_media.py
+index ca0a221..70d388e 100644
+--- a/tests/fireplace_media/test_discover_fireplace_media.py
++++ b/tests/fireplace_media/test_discover_fireplace_media.py
+@@ -117,6 +117,10 @@ def search_page(*identifiers: str) -> str:
+             for ident in identifiers
+         ]
+     }
++    if not identifiers:
++        initial["contents"] = [
++            {"messageRenderer": {"text": {"runs": [{"text": "No results found"}]}}}
++        ]
+     return "var ytInitialData = " + json.dumps(initial) + ";"
+ 
+ 
+diff --git a/tests/fireplace_media/test_shared_discovery.py b/tests/fireplace_media/test_shared_discovery.py
+new file mode 100644
+index 0000000..2fd5e8b
+--- /dev/null
++++ b/tests/fireplace_media/test_shared_discovery.py
+@@ -0,0 +1,835 @@
++# Copyright (C) 2026 alex-mextner
++"""Connect the real guinea-pig and fireplace adapters to shared discovery."""
++
++import hashlib
++import importlib.util
++import io
++import json
++import os
++import re
++import unittest
++from fnmatch import fnmatchcase
++from itertools import product
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from unittest.mock import patch
++
++import test_discover_fireplace_media as fixtures
++
++
++class FireplaceSeedControls(unittest.TestCase):
++    """Exercise the real CI entry point when its public indexes are unavailable."""
++
++    def test_all_lena_references_reach_review_without_metadata_approval(self) -> None:
++        identifiers = ("WEwmnDa2s9k", "nHLrPFCkhN4", "q87NJ-696WM")
++        client = fixtures.FixtureMetadata(
++            {
++                "https://www.youtube.com/watch?v="
++                + ident
++                + "&hl=en": fixtures.watch_page(
++                    ident, initial=fixtures.complete_initial()
++                )
++                for ident in identifiers
++            }
++        )
++        with TemporaryDirectory() as directory:
++            folder = Path(directory)
++            previous, catalog, output = (
++                folder / name
++                for name in ("previous.json", "catalog.json", "queue.json")
++            )
++            previous.write_text("{}")
++            catalog.write_text('{"sources":[]}')
++            output_text = io.StringIO()
++            with (
++                patch("sys.stdout", output_text),
++                patch.object(fixtures.discovery, "PublicMetadata", return_value=client),
++                patch.object(fixtures.discovery, "index_sources", return_value=[]),
++                patch(
++                    "sys.argv",
++                    [
++                        "discover",
++                        "--previous",
++                        str(previous),
++                        "--catalog",
++                        str(catalog),
++                        "--output",
++                        str(output),
++                    ],
++                ),
++            ):
++                self.assertEqual(fixtures.discovery.main(), 0)
++            log_path = Path(json.loads(output_text.getvalue())["autolog"])
++            self.addCleanup(log_path.unlink, missing_ok=True)
++            self.assertEqual(
++                json.loads(log_path.read_text().splitlines()[-1])["returncode"], 0
++            )
++            queue = json.loads(output.read_text())
++        self.assertEqual(
++            {row["youtube_id"] for row in queue["candidates"]}, set(identifiers)
++        )
++        self.assertTrue(all(row["selectable"] is False for row in queue["candidates"]))
++        self.assertTrue(
++            all(
++                row["verification"]["real_recording"] is None
++                for row in queue["candidates"]
++            )
++        )
++
++    def test_saved_cursor_moves_the_extra_discovery_turn_to_next_origin(self) -> None:
++        groups = [[f"origin{i}{j:04d}" for j in range(12)] for i in range(5)]
++        helper = fixtures.DiscoveryOriginDiversity()
++        queue, _, origins = helper.discover_groups(groups)
++        next_queue, _, _ = helper.discover_groups(groups, queue)
++        new_rows = next_queue["candidates"][len(queue["candidates"]) :]
++        self.assertEqual(
++            [row["discovery_origin"] for row in new_rows],
++            [*origins[1:], origins[0], origins[1]],
++        )
++        self.assertEqual(next_queue["last_run"]["query_cursor"], 2)
++
++
++# Credentials are only read by the real command's main().
++
++spec = importlib.util.spec_from_file_location(
++    "guinea_discovery",
++    Path(__file__).parents[2] / "scripts/host/guinea_pig_discover.py",
++)
++guinea = importlib.util.module_from_spec(spec)
++spec.loader.exec_module(guinea)
++
++
++def guinea_page(
++    ident, *, channel="Cavy Calm", views=1, title="Guinea pigs eating 4K", asr=False
++) -> str:
++    """Native metadata fixture using the fields read on the home host."""
++    player = {
++        "playabilityStatus": {"status": "OK"},
++        "videoDetails": {
++            "videoId": ident,
++            "title": title,
++            "author": channel,
++            "channelId": guinea.ambient.GUINEA_TRUSTED_CHANNELS.get(
++                channel, "UC" + "0" * 22
++            ),
++            "lengthSeconds": "600",
++            "viewCount": str(views),
++            "shortDescription": "",
++        },
++        "streamingData": {"adaptiveFormats": [{"width": 3840, "height": 2160}]},
++        "captions": {
++            "playerCaptionsTracklistRenderer": {
++                "captionTracks": [{"kind": "asr"}] if asr else []
++            }
++        },
++    }
++    return "var ytInitialPlayerResponse = " + json.dumps(player) + ";"
++
++
++def guinea_search(*identifiers: str) -> str:
++    """Use topic-bearing provider titles."""
++    data = {
++        "contents": [
++            {
++                "videoRenderer": {
++                    "videoId": ident,
++                    "title": {"runs": [{"text": "Guinea pigs eating 4K"}]},
++                }
++            }
++            for ident in identifiers
++        ]
++    }
++    if not identifiers:
++        data["contents"] = [
++            {"messageRenderer": {"text": {"runs": [{"text": "No results found"}]}}}
++        ]
++    return "var ytInitialData = " + json.dumps(data) + ";"
++
++
++def guinea_client(groups, pages) -> fixtures.FixtureMetadata:
++    """Serve the real eight fixed query URLs and explicit watch pages."""
++    urls = guinea.ambient.index_sources(guinea.ambient.GUINEA_PIGS)
++    data = {
++        url: guinea_search(*(groups[i] if i < len(groups) else []))
++        for i, url in enumerate(urls)
++    }
++    data.update(
++        {
++            "https://www.youtube.com/watch?v=" + ident + "&hl=en": page
++            for ident, page in pages.items()
++        }
++    )
++    return fixtures.FixtureMetadata(data)
++
++
++class TodoFixture(guinea.HomeAssistant):
++    """Exercise the real known/add adapters against a stateful HA service."""
++
++    def __init__(self, items=(), *, lose_ack=False) -> None:
++        self.items = list(items)
++        self.added = []
++        self.lose_ack = lose_ack
++
++    def call(self, path, body) -> dict | list:
++        if path.startswith("/api/services/todo/get_items"):
++            if body != {
++                "entity_id": guinea.TODO,
++                "status": ["needs_action", "completed"],
++            }:
++                message = "Completed todo history must be included"
++                raise AssertionError(message)
++            return {"service_response": {guinea.TODO: {"items": self.items}}}
++        if path != "/api/services/todo/add_item":
++            message = "Unexpected Home Assistant service"
++            raise AssertionError(message)
++        self.added.append(body)
++        self.items.append(
++            {"description": body["description"], "status": "needs_action"}
++        )
++        if self.lose_ack:
++            self.lose_ack = False
++            message = "Fixture lost add acknowledgement"
++            raise TimeoutError(message)
++        return []
++
++
++class GuineaDiscoveryControls(unittest.TestCase):
++    """Exercise durable state and the actual HA todo adapter."""
++
++    def test_completed_rejected_and_duplicate_ids_preserve_trusted_ranking(
++        self,
++    ) -> None:
++        completed, rejected, best, next_best, popular = (
++            f"source{i:05d}" for i in range(5)
++        )
++        ha = TodoFixture(
++            [{"description": "youtube:" + completed, "status": "completed"}]
++        )
++        client = guinea_client(
++            [[completed, rejected, best, popular], [best, next_best]],
++            {
++                best: guinea_page(best, views=2),
++                next_best: guinea_page(next_best, views=1),
++                popular: guinea_page(popular, channel="Unknown", views=999999),
++            },
++        )
++        with TemporaryDirectory() as directory:
++            folder = Path(directory)
++            (folder / "rejected.json").write_text(json.dumps([rejected]))
++            receipt = guinea.run(
++                ha, client, folder, dry_run=False, limit=2, pause=lambda _: None
++            )
++        self.assertEqual(receipt["selected"], [best, next_best])
++        self.assertEqual(len(ha.added), 2)
++        watched = [url for url in client.requested if "/watch?" in url]
++        self.assertEqual(len(watched), 3)
++        self.assertEqual(len(watched), len(set(watched)))
++        self.assertFalse(any(completed in url or rejected in url for url in watched))
++
++    def test_provider_auth_block_retries_without_content_blacklist(self) -> None:
++        ident = "source00001"
++        blocked = 'var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED"}};'
++        ha = TodoFixture()
++        first = guinea_client([[ident]], {ident: blocked})
++        second = guinea_client([], {ident: guinea_page(ident)})
++        with TemporaryDirectory() as directory:
++            folder = Path(directory)
++            receipt = guinea.run(
++                ha, first, folder, dry_run=False, limit=2, pause=lambda _: None
++            )
++            self.assertEqual(receipt["retry_pending"], 1)
++            self.assertEqual(json.loads((folder / "rejected.json").read_text()), [])
++            receipt = guinea.run(
++                ha, second, folder, dry_run=False, limit=2, pause=lambda _: None
++            )
++            self.assertEqual(receipt["selected"], [ident])
++            self.assertEqual(receipt["retry_pending"], 0)
++        self.assertEqual(len(ha.added), 1)
++
++    def test_raw_no_talking_promise_survives_normalization_before_asr_rule(
++        self,
++    ) -> None:
++        info = guinea.ambient.video_metadata(
++            guinea.ambient.embedded(
++                guinea_page(
++                    "source00001",
++                    channel="Unknown",
++                    title="Guinea pigs eating no talking no music",
++                    asr=True,
++                ),
++                "ytInitialPlayerResponse =",
++            )
++        )
++        self.assertIsNone(guinea.ambient.guinea_verdict(info))
++        self.assertEqual(
++            guinea.ambient.guinea_verdict({**info, "title": "Guinea pigs eating"}),
++            "speech detected",
++        )
++
++    def test_dry_run_retains_state_bytes_and_never_adds(self) -> None:
++        ident = "source00001"
++        client = guinea_client([[ident]], {ident: guinea_page(ident)})
++        ha = TodoFixture()
++        with TemporaryDirectory() as directory:
++            folder = Path(directory)
++            original = {
++                "rejected.json": b"[ ]\n",
++                "discovery.json": b'{"version":1,"retry":[]}\n',
++            }
++            for name, data in original.items():
++                (folder / name).write_bytes(data)
++            receipt = guinea.run(
++                ha, client, folder, dry_run=True, limit=2, pause=lambda _: None
++            )
++            self.assertEqual(receipt["selected"], [ident])
++            self.assertEqual(
++                {name: (folder / name).read_bytes() for name in original}, original
++            )
++        self.assertEqual(ha.added, [])
++
++    def test_unknown_todo_history_fails_before_public_fetch_or_write(self) -> None:
++        ha = TodoFixture()
++        ha.known = lambda: guinea.known_ids({"service_response": {}})
++        client = guinea_client([], {})
++        with TemporaryDirectory() as directory, self.assertRaises(ValueError):
++            guinea.run(
++                ha,
++                client,
++                Path(directory),
++                dry_run=False,
++                limit=2,
++                pause=lambda _: None,
++            )
++        self.assertEqual(client.requested, [])
++        self.assertEqual(ha.added, [])
++
++    def test_lost_add_ack_stops_run_and_next_run_reads_actual_ha_history(self) -> None:
++        first, second = "source00001", "source00002"
++        pages = {first: guinea_page(first, views=2), second: guinea_page(second)}
++        ha = TodoFixture(lose_ack=True)
++        with TemporaryDirectory() as directory:
++            folder = Path(directory)
++            receipt = guinea.run(
++                ha,
++                guinea_client([[first, second]], pages),
++                folder,
++                dry_run=False,
++                limit=2,
++                pause=lambda _: None,
++            )
++            self.assertEqual(receipt["outcome"], "unconfirmed")
++            self.assertEqual(receipt["added"], 0)
++            self.assertEqual(len(receipt["uncertain"]), 1)
++            self.assertEqual(len(ha.added), 1)
++            followup = guinea_client([[first, second]], {second: pages[second]})
++            guinea.run(
++                ha, followup, folder, dry_run=False, limit=2, pause=lambda _: None
++            )
++        self.assertEqual(
++            [row["description"].splitlines()[0] for row in ha.added],
++            ["youtube:" + first, "youtube:" + second],
++        )
++
++    def test_retry_failures_move_behind_other_pending_candidates(self) -> None:
++        ids = [f"source{i:05d}" for i in range(5)]
++        previous = {
++            "retry": [
++                {"id": ident, "title": "Guinea pigs", "origin": "prior"}
++                for ident in ids
++            ]
++        }
++        first = guinea_client(
++            [], {ident: OSError("public failure") for ident in ids[:3]}
++        )
++        one = guinea.discover(first, set(), set(), previous, pause=lambda _: None)
++        self.assertEqual(
++            [row["id"] for row in one["state"]["retry"]], ids[3:] + ids[:3]
++        )
++
++
++class GuineaRecoveryControls(unittest.TestCase):
++    """Recovered metadata remains queued until HA confirms the item exists."""
++
++    def test_three_recovered_items_survive_two_item_limit_and_missing_indexes(
++        self,
++    ) -> None:
++        ids = [f"source{i:05d}" for i in range(3)]
++        ha = TodoFixture()
++        with TemporaryDirectory() as directory:
++            folder = Path(directory)
++            (folder / "discovery.json").write_text(
++                json.dumps(
++                    {
++                        "version": 1,
++                        "retry": [
++                            {"id": ident, "title": "Guinea pigs", "origin": "prior"}
++                            for ident in ids
++                        ],
++                    }
++                )
++            )
++            guinea.run(
++                ha,
++                guinea_client([], {ident: guinea_page(ident) for ident in ids}),
++                folder,
++                dry_run=False,
++                limit=2,
++                pause=lambda _: None,
++            )
++            remaining = json.loads((folder / "discovery.json").read_text())["retry"]
++            self.assertEqual([row["id"] for row in remaining], [ids[2]])
++            guinea.run(
++                ha,
++                guinea_client([], {ids[2]: guinea_page(ids[2])}),
++                folder,
++                dry_run=False,
++                limit=2,
++                pause=lambda _: None,
++            )
++            self.assertEqual(
++                json.loads((folder / "discovery.json").read_text())["retry"], []
++            )
++        self.assertEqual(len(ha.added), 3)
++
++    def test_lost_ack_preserves_other_recovered_items_without_new_search_hits(
++        self,
++    ) -> None:
++        ids = ["source00001", "source00002"]
++        ha = TodoFixture(lose_ack=True)
++        with TemporaryDirectory() as directory:
++            folder = Path(directory)
++            (folder / "discovery.json").write_text(
++                json.dumps(
++                    {
++                        "version": 1,
++                        "retry": [
++                            {"id": ident, "title": "Guinea pigs", "origin": "prior"}
++                            for ident in ids
++                        ],
++                    }
++                )
++            )
++            receipt = guinea.run(
++                ha,
++                guinea_client([], {ident: guinea_page(ident) for ident in ids}),
++                folder,
++                dry_run=False,
++                limit=2,
++                pause=lambda _: None,
++            )
++            self.assertEqual(receipt["outcome"], "unconfirmed")
++            self.assertEqual(receipt["added"], 0)
++            self.assertEqual(len(receipt["uncertain"]), 1)
++            guinea.run(
++                ha,
++                guinea_client([], {ids[1]: guinea_page(ids[1])}),
++                folder,
++                dry_run=False,
++                limit=2,
++                pause=lambda _: None,
++            )
++        self.assertEqual(len(ha.added), 2)
++
++    def test_missing_native_policy_fields_remain_retryable(self) -> None:
++        ident = "source00001"
++        for field in ("title", "lengthSeconds", "author", "videoId", "channelId"):
++            player = guinea.ambient.embedded(
++                guinea_page(ident), "ytInitialPlayerResponse ="
++            )
++            del player["videoDetails"][field]
++            page = "var ytInitialPlayerResponse = " + json.dumps(player) + ";"
++            with self.subTest(field=field):
++                result = guinea.discover(
++                    guinea_client([[ident]], {ident: page}),
++                    set(),
++                    set(),
++                    {},
++                    pause=lambda _: None,
++                )
++                self.assertEqual(result["rejected"], set())
++                self.assertEqual(
++                    [row["id"] for row in result["state"]["retry"]], [ident]
++                )
++
++    def test_first_complete_hit_wins_over_later_inconsistent_duplicate_title(
++        self,
++    ) -> None:
++        ident = "source00001"
++        client = guinea_client([[ident], [ident]], {ident: guinea_page(ident)})
++        urls = guinea.ambient.index_sources(guinea.ambient.GUINEA_PIGS)
++        client.responses[urls[1]] = guinea_search(ident).replace(
++            "Guinea pigs eating 4K", "Guinea pigs care guide"
++        )
++        result = guinea.discover(client, set(), set(), {}, pause=lambda _: None)
++        self.assertEqual([row[0] for row in result["picks"]], [ident])
++        self.assertEqual(result["rejected"], set())
++
++    def test_missing_search_title_uses_native_metadata_instead_of_blacklist(
++        self,
++    ) -> None:
++        ident = "source00001"
++        client = guinea_client([], {ident: guinea_page(ident)})
++        url = guinea.ambient.index_sources(guinea.ambient.GUINEA_PIGS)[0]
++        client.responses[url] = (
++            "var ytInitialData = "
++            + json.dumps({"contents": [{"lockupViewModel": {"contentId": ident}}]})
++            + ";"
++        )
++        result = guinea.discover(client, set(), set(), {}, pause=lambda _: None)
++        self.assertEqual([row[0] for row in result["picks"]], [ident])
++        self.assertEqual(result["rejected"], set())
++
++
++class GuineaMetadataRaceControls(unittest.TestCase):
++    """Incomplete provider fields and concurrent todo changes stay recoverable."""
++
++    def test_non_string_search_titles_require_native_inspection(self) -> None:
++        ident = "source00001"
++        for layout, title in product(
++            ("lockup", "renderer"), (None, {}, 42, ["Guinea pigs"])
++        ):
++            with self.subTest(layout=layout, title=title):
++                if layout == "lockup":
++                    row = {
++                        "lockupViewModel": {
++                            "contentId": ident,
++                            "metadata": {
++                                "lockupMetadataViewModel": {"title": {"content": title}}
++                            },
++                        }
++                    }
++                else:
++                    row = {
++                        "videoRenderer": {
++                            "videoId": ident,
++                            "title": {"runs": [{"text": title}]},
++                        }
++                    }
++                client = guinea_client([], {ident: guinea_page(ident)})
++                url = guinea.ambient.index_sources(guinea.ambient.GUINEA_PIGS)[0]
++                client.responses[url] = (
++                    "var ytInitialData = " + json.dumps({"contents": [row]}) + ";"
++                )
++                result = guinea.discover(
++                    client,
++                    set(),
++                    set(),
++                    {"retry": [{"id": ident, "title": "", "origin": "prior"}]},
++                    pause=lambda _: None,
++                )
++                self.assertEqual([row[0] for row in result["picks"]], [ident])
++                self.assertEqual(result["rejected"], set())
++                self.assertEqual(
++                    len([url for url in client.requested if "/watch?" in url]), 1
++                )
++
++    def test_malformed_description_retries_and_next_candidate_still_runs(
++        self,
++    ) -> None:
++        first, second = "source00001", "source00002"
++        for description in (None, {}, [], 42):
++            with self.subTest(description=description):
++                player = guinea.ambient.embedded(
++                    guinea_page(first), "ytInitialPlayerResponse ="
++                )
++                player["videoDetails"]["shortDescription"] = description
++                result = guinea.discover(
++                    guinea_client(
++                        [[first, second]],
++                        {
++                            first: "var ytInitialPlayerResponse = "
++                            + json.dumps(player)
++                            + ";",
++                            second: guinea_page(second),
++                        },
++                    ),
++                    set(),
++                    set(),
++                    {},
++                    pause=lambda _: None,
++                )
++                self.assertEqual([row[0] for row in result["picks"]], [second])
++                self.assertEqual(result["rejected"], set())
++                self.assertIn(first, [row["id"] for row in result["state"]["retry"]])
++
++    def test_todo_insertions_and_completions_during_discovery_are_not_readded(
++        self,
++    ) -> None:
++        ids = ["source00001", "source00002", "source00003"]
++        for status in ("needs_action", "completed"):
++            with self.subTest(status=status), TemporaryDirectory() as directory:
++                ha = TodoFixture()
++                client = guinea_client(
++                    [ids],
++                    {
++                        ident: guinea_page(ident, views=3 - i)
++                        for i, ident in enumerate(ids)
++                    },
++                )
++                original_get = client.get
++
++                def concurrent_get(
++                    url, fixture=ha, current_status=status, get=original_get
++                ) -> str:
++                    if "/watch?v=" + ids[0] in url:
++                        fixture.items.append(
++                            {
++                                "description": "youtube:" + ids[0],
++                                "status": current_status,
++                            }
++                        )
++                    return get(url)
++
++                client.get = concurrent_get
++                receipt = guinea.run(
++                    ha,
++                    client,
++                    Path(directory),
++                    dry_run=False,
++                    limit=2,
++                    pause=lambda _: None,
++                )
++                self.assertEqual(receipt["selected"], ids[1:])
++                self.assertEqual(receipt["added"], 2)
++                self.assertEqual(
++                    [row["description"].splitlines()[0] for row in ha.added],
++                    ["youtube:" + ident for ident in ids[1:]],
++                )
++                self.assertEqual(
++                    json.loads((Path(directory) / "discovery.json").read_text())[
++                        "retry"
++                    ],
++                    [],
++                )
++
++    def cli(self, ha, client) -> tuple[int, dict]:
++        """Execute the real command boundary with only its external I/O replaced."""
++        original_run = guinea.run
++        with TemporaryDirectory() as directory:
++            stdout, stderr = io.StringIO(), io.StringIO()
++            with (
++                patch.object(guinea, "STATE", Path(directory)),
++                patch.object(guinea, "env_token", return_value="fixture"),
++                patch.object(guinea, "HomeAssistant", return_value=ha),
++                patch.object(guinea, "PublicMetadata", return_value=client),
++                patch.object(
++                    guinea,
++                    "run",
++                    side_effect=lambda *args, **kw: original_run(
++                        *args, **kw, pause=lambda _: None
++                    ),
++                ),
++                patch("sys.argv", ["guinea-pig-discover"]),
++                patch("sys.stdout", stdout),
++                patch("sys.stderr", stderr),
++            ):
++                code = guinea.main()
++            receipt = json.loads(stdout.getvalue())
++            autolog = Path(receipt["autolog"])
++            self.addCleanup(autolog.unlink, missing_ok=True)
++            self.assertEqual(json.loads(autolog.read_text().splitlines()[-1]), receipt)
++        return code, receipt
++
++    def test_cli_distinguishes_unavailable_partial_and_unconfirmed_results(
++        self,
++    ) -> None:
++        urls = guinea.ambient.index_sources(guinea.ambient.GUINEA_PIGS)
++        cases = [
++            (
++                "unavailable",
++                1,
++                fixtures.FixtureMetadata(
++                    {url: OSError("provider unavailable") for url in urls}
++                ),
++                TodoFixture(),
++            ),
++            ("partial", 2, guinea_client([], {}), TodoFixture()),
++            (
++                "unconfirmed",
++                1,
++                guinea_client(
++                    [["source00001"]], {"source00001": guinea_page("source00001")}
++                ),
++                TodoFixture(),
++            ),
++        ]
++        cases[1][2].responses[urls[0]] = OSError("one search unavailable")
++        cases[2][3].add = lambda _ident, _info: None
++        for outcome, expected_code, client, ha in cases:
++            with self.subTest(outcome=outcome):
++                code, receipt = self.cli(ha, client)
++                self.assertEqual(code, expected_code)
++                self.assertEqual(receipt["returncode"], expected_code)
++                self.assertEqual(receipt["outcome"], outcome)
++                self.assertEqual(
++                    receipt["stage"], "partial" if outcome == "partial" else "failed"
++                )
++
++    def test_error_only_search_roots_are_provider_failures(self) -> None:
++        roots = (
++            {},
++            None,
++            {"contents": []},
++            {
++                "alerts": [
++                    {
++                        "alertRenderer": {
++                            "type": "ERROR",
++                            "text": {"runs": [{"text": "Try again later"}]},
++                        }
++                    }
++                ]
++            },
++        )
++        urls = guinea.ambient.index_sources(guinea.ambient.GUINEA_PIGS)
++        for initial in roots:
++            with self.subTest(initial=initial):
++                page = "var ytInitialData = " + json.dumps(initial) + ";"
++                ha = TodoFixture()
++                code, receipt = self.cli(
++                    ha, fixtures.FixtureMetadata(dict.fromkeys(urls, page))
++                )
++                self.assertEqual(code, 1)
++                self.assertEqual(receipt["outcome"], "unavailable")
++                self.assertEqual(len(receipt["errors"]), len(urls))
++                self.assertEqual(ha.added, [])
++
++    def test_later_add_timeout_receipt_retains_confirmed_progress(self) -> None:
++        ids = ["source00001", "source00002", "source00003"]
++
++        class LaterTimeoutTodo(TodoFixture):
++            def add(self, ident, info) -> None:
++                super().add(ident, info)
++                if len(self.added) == 2:
++                    message = "Second acknowledgement lost"
++                    raise TimeoutError(message)
++
++        ha = LaterTimeoutTodo()
++        code, receipt = self.cli(
++            ha,
++            guinea_client(
++                [ids],
++                {ident: guinea_page(ident, views=3 - i) for i, ident in enumerate(ids)},
++            ),
++        )
++        self.assertEqual(code, 1)
++        self.assertEqual(receipt["outcome"], "unconfirmed")
++        self.assertEqual(receipt["added"], 1)
++        self.assertEqual(receipt["selected"], ids[:2])
++        self.assertEqual(receipt["uncertain"], [ids[1]])
++        self.assertIn(
++            {"stage": "todo_add", "id": ids[1], "error_class": "TimeoutError"},
++            receipt["errors"],
++        )
++        self.assertEqual(len(ha.added), 2)
++
++    def test_pending_candidate_ignores_stale_bad_search_title(self) -> None:
++        ident = "source00001"
++        client = guinea_client([[ident]], {ident: guinea_page(ident)})
++        url = guinea.ambient.index_sources(guinea.ambient.GUINEA_PIGS)[0]
++        client.responses[url] = guinea_search(ident).replace(
++            "Guinea pigs eating 4K", "Guinea pigs care guide"
++        )
++        result = guinea.discover(
++            client,
++            set(),
++            set(),
++            {"retry": [{"id": ident, "title": "Guinea pigs", "origin": "prior"}]},
++            pause=lambda _: None,
++        )
++        self.assertEqual([row[0] for row in result["picks"]], [ident])
++        self.assertEqual(result["rejected"], set())
++        self.assertTrue(any("/watch?" in url for url in client.requested))
++
++    def test_trusted_display_name_cannot_impersonate_the_verified_channel(
++        self,
++    ) -> None:
++        player = guinea.ambient.embedded(
++            guinea_page("source00001", asr=True), "ytInitialPlayerResponse ="
++        )
++        player["videoDetails"]["shortDescription"] = "Care guide with narration"
++        player["videoDetails"]["channelId"] = "UC" + "0" * 22
++        impostor = guinea.ambient.video_metadata(player)
++        self.assertIsNotNone(guinea.ambient.guinea_verdict(impostor))
++        self.assertFalse(guinea.ambient.rank(guinea.ambient.GUINEA_PIGS, impostor)[0])
++        player["videoDetails"]["channelId"] = "UCeatBLZ56lGmcBisvlIoWPw"
++        trusted = guinea.ambient.video_metadata(player)
++        self.assertIsNone(guinea.ambient.guinea_verdict(trusted))
++        self.assertTrue(guinea.ambient.rank(guinea.ambient.GUINEA_PIGS, trusted)[0])
++
++
++class ArtifactLayoutControls(unittest.TestCase):
++    """The actual queue upload must match preserve's flat download paths."""
++
++    def test_queue_artifact_keeps_flat_files_when_logs_live_under_tmp(self) -> None:
++        workflow = (
++            Path(__file__).parents[2] / ".github/workflows/discover-fireplace-media.yml"
++        ).read_text()
++        block = workflow.split(
++            "      - name: Keep the candidate queue and run receipt\n", 1
++        )[1].split("\n      - ", 1)[0]
++        paths = []
++        collecting = False
++        for line in block.splitlines():
++            if line.strip() == "path: |":
++                collecting = True
++            elif collecting and line.startswith("            "):
++                paths.append(
++                    line.strip().replace(
++                        "${{ runner.temp }}", "/home/runner/work/_temp"
++                    )
++                )
++            elif collecting:
++                break
++        parents = [str(Path(path).parent) for path in paths]
++        root = Path(os.path.commonpath(parents))
++        names = {str(Path(path).relative_to(root)) for path in paths}
++        self.assertEqual(names, {"fireplace-candidates.json", "queue-base.json"})
++        self.assertIn("queue/queue-base.json", workflow)
++        self.assertIn("queue/fireplace-candidates.json", workflow)
++
++    def test_packaged_guinea_playback_test_includes_its_source_fixture(self) -> None:
++        root = Path(__file__).parents[2]
++        spec = importlib.util.spec_from_file_location(
++            "ambient_artifact", root / "scripts/ci/phone_runtime_artifact.py"
++        )
++        artifact = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(artifact)
++        fixture = "tests/fireplace_media/fixtures/guinea-pig-playback-before.json"
++        paths = (
++            artifact.EXTRA_SOURCE
++            | {"scripts/host/" + name for name in artifact.HOST_MODULES}
++            | {fixture, "tests/kodi_fireplace_ha/test_guinea_pig_playback.py"}
++        )
++        manifest = {
++            "files": [
++                {
++                    "path": name,
++                    "mode": "100644",
++                    "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest(),
++                }
++                for name in paths
++            ]
++        }
++        selected = artifact.selected_source(manifest)
++        self.assertTrue(
++            "source/" + fixture in selected, "packaged playback fixture missing"
++        )
++
++    def test_runtime_workflow_triggers_for_each_new_packaged_ha_input(self) -> None:
++        workflow = (
++            Path(__file__).parents[2] / ".github/workflows/kodi-phone-artifact.yml"
++        ).read_text()
++        paths = (
++            "packages/ambient_media.yaml",
++            "scripts/ha/morskie_svinki_na_proektore.json",
++            "tests/fireplace_media/fixtures/guinea-pig-playback-before.json",
++        )
++        for event in ("push", "pull_request"):
++            block = re.search(
++                r"(?ms)^  " + event + r":\n(.*?)(?=^  [a-z_]+:|\Z)", workflow
++            )[1]
++            patterns = re.findall(r'^\s+- "([^"]+)"$', block, re.MULTILINE)
++            for path in paths:
++                with self.subTest(event=event, path=path):
++                    self.assertTrue(any(fnmatchcase(path, value) for value in patterns))
+diff --git a/tests/kodi_fireplace/test_ambient_order.py b/tests/kodi_fireplace/test_ambient_order.py
+new file mode 100644
+index 0000000..1f03afd
+--- /dev/null
++++ b/tests/kodi_fireplace/test_ambient_order.py
+@@ -0,0 +1,164 @@
++# Copyright (C) 2026 alex-mextner
++"""Exercise the shared household algorithm through the actual host route."""
++
++import http.client
++import json
++import random
++import threading
++import unittest
++from unittest.mock import patch
++
++import test_manifest_http as fixture
++
++bridge = fixture.bridge
++ambient = bridge._ambient
++
++
++class WeightedOrderControls(unittest.TestCase):
++    """The deployed guinea rule favours less-shown content without replacement."""
++
++    def test_rare_recording_wins_more_than_unweighted_shuffle(self) -> None:
++        generator = random.Random(1729)  # noqa: S311 - deterministic media sampling
++        ids = ["rare", "frequent"]
++        first = [
++            ambient.weighted_order(
++                ids, {"rare": 0, "frequent": 9}, identity=str, draw=generator.random
++            )[0]
++            for _ in range(1000)
++        ]
++        # Exact probability is about 0.969; these bounds reject an ordinary shuffle.
++        self.assertGreater(first.count("rare"), 940)
++        self.assertLess(first.count("rare"), 990)
++
++    def test_identity_deduplication_uses_one_draw_and_keeps_each_item_once(
++        self,
++    ) -> None:
++        calls = []
++
++        def draw() -> float:
++            calls.append(True)
++            return 0.5
++
++        result = ambient.weighted_order(
++            ["a", "a", "b"], {"a": 8, "b": 0}, identity=str, draw=draw
++        )
++        self.assertEqual(result, ["b", "a"])
++        self.assertEqual(len(calls), 2)
++
++    def test_invalid_counts_and_draws_do_not_create_an_order(self) -> None:
++        for count in (-1, True, 1.5, "1", ambient.MAX_SHOWS + 1):
++            with self.subTest(count=count), self.assertRaises(ValueError):
++                ambient.weighted_order(["a"], {"a": count}, identity=str)
++        for value in (0, 1, float("nan"), True):
++            with self.subTest(draw=value), self.assertRaises(ValueError):
++                ambient.weighted_order(
++                    ["a"], {}, identity=str, draw=lambda value=value: value
++                )
++
++    def test_preference_multiplier_biases_without_forcing_a_hard_priority(self) -> None:
++        counts = {"normal": 0, "favorite": 0}
++        weights = {"favorite": 2}
++        self.assertEqual(
++            ambient.weighted_order(
++                ["normal", "favorite"],
++                counts,
++                identity=str,
++                multipliers=weights,
++                draw=lambda: 0.5,
++            ),
++            ["favorite", "normal"],
++        )
++        draws = iter([0.9, 0.1])
++        self.assertEqual(
++            ambient.weighted_order(
++                ["normal", "favorite"],
++                counts,
++                identity=str,
++                multipliers=weights,
++                draw=lambda: next(draws),
++            ),
++            ["normal", "favorite"],
++        )
++        for value in (0, -1, True, float("inf"), float("nan")):
++            with self.subTest(multiplier=value), self.assertRaises(ValueError):
++                ambient.weighted_order(
++                    ["favorite"], counts, identity=str, multipliers={"favorite": value}
++                )
++
++
++class AmbientOrderHTTP(unittest.TestCase):
++    """Use real authenticated dispatch with forbidden actuator callbacks."""
++
++    def setUp(self) -> None:
++        self.token = patch.object(bridge.Handler, "token", "ambient-fixture")
++        self.token.start()
++        self.addCleanup(self.token.stop)
++        self.rpc = patch.object(
++            bridge, "kodi_jsonrpc", side_effect=AssertionError("No Kodi request")
++        )
++        self.rpc.start()
++        self.addCleanup(self.rpc.stop)
++        self.server = bridge.ThreadingHTTPServer(("127.0.0.1", 0), bridge.Handler)
++        self.thread = threading.Thread(
++            target=lambda: self.server.serve_forever(poll_interval=0.01), daemon=True
++        )
++        self.thread.start()
++        self.addCleanup(self.close)
++
++    def close(self) -> None:
++        self.server.shutdown()
++        self.server.server_close()
++        self.thread.join(timeout=2)
++
++    def request(self, body, *, token=True, headers=None) -> tuple[int, dict]:
++        values = dict(headers or {})
++        if token:
++            values["X-HA-Host-Token"] = "ambient-fixture"
++        client = http.client.HTTPConnection(
++            "127.0.0.1", self.server.server_port, timeout=2
++        )
++        try:
++            client.request("POST", "/media/ambient/order", body=body, headers=values)
++            response = client.getresponse()
++            return response.status, json.loads(response.read())
++        finally:
++            client.close()
++
++    def test_real_route_returns_weighted_permutation_without_side_effects(self) -> None:
++        rows = [
++            {"id": "source00001", "n": 9},
++            {"id": "source00002", "n": 0},
++            {"id": "source00001", "n": 0},
++        ]
++        with patch.object(ambient.random, "randrange", return_value=50000):
++            status, result = self.request(json.dumps({"items": rows}))
++        self.assertEqual(status, 200)
++        self.assertEqual(
++            result,
++            {
++                "ok": True,
++                "protocol": 1,
++                "order": [{"id": "source00002", "n": 0}, {"id": "source00001", "n": 9}],
++            },
++        )
++
++    def test_existing_auth_and_bounded_body_are_checked_before_computation(
++        self,
++    ) -> None:
++        with patch.object(
++            ambient, "order_request", wraps=ambient.order_request
++        ) as order:
++            status, _ = self.request('{"items":[]}', token=False)
++            self.assertEqual(status, 403)
++            status, _ = self.request(b"{}", headers={"Content-Length": "32769"})
++            self.assertEqual(status, 400)
++            order.assert_not_called()
++        for value in (
++            [],
++            {"items": [{"id": "bad", "n": 1}]},
++            {"items": [{"id": "source00001", "n": True}]},
++            {"items": [], "url": "unexpected"},
++        ):
++            status, result = self.request(json.dumps(value))
++            self.assertEqual(status, 400)
++            self.assertFalse(result["ok"])
+diff --git a/tests/kodi_fireplace/test_fresh_status.py b/tests/kodi_fireplace/test_fresh_status.py
+new file mode 100644
+index 0000000..1288720
+--- /dev/null
++++ b/tests/kodi_fireplace/test_fresh_status.py
+@@ -0,0 +1,158 @@
++# Copyright (c) 2026 alex-mextner
++"""Explicit HA refresh waits for new native evidence without making GET block."""
++
++from __future__ import annotations
++
++import importlib.util
++import threading
++import time
++from datetime import UTC, datetime, timedelta
++from typing import Any
++
++import test_rotation as fixtures
++from test_source_admission import approved_source
++
++
++class FreshStatusTests(fixtures.FixtureBase):
++    """Use the actual endpoint, observer thread and ownership controller."""
++
++    def setUp(self) -> None:
++        super().setUp()
++        spec = importlib.util.spec_from_file_location(
++            "fresh_status_endpoints",
++            fixtures.ROOT / "scripts/host/ha_host_fireplace.py",
++        )
++        self.module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(self.module)
++        self.controller = fixtures.fireplace.FireplaceController(
++            self.kodi.rpc,
++            self.root / "owner.json",
++            sources=[approved_source(self.root)],
++            auto_monitor=False,
++            operation_timeout=1,
++            poll_interval=0.001,
++            progress_interval=0.002,
++            chooser=lambda _items: None,
++        )
++        self.controllers.append(self.controller)
++        self.endpoint = self.module.FireplaceEndpoints(
++            lambda *_args: None, self.root, ValueError
++        )
++        self.endpoint._controller = self.controller
++
++    def playing_stale(self) -> None:
++        self.controller.start("ha-start")
++        snapshot = self.controller.status()
++        snapshot["observed_at"] = (
++            datetime.now(UTC) - timedelta(seconds=6.9)
++        ).isoformat()
++        self.controller._publish(snapshot)
++        self.assertEqual(self.controller.status()["error"], "stale_observation")
++        self.controller._auto_monitor = True
++
++    def block_read(self) -> tuple[threading.Event, threading.Event]:
++        entered, release = threading.Event(), threading.Event()
++        original = self.controller._rpc
++
++        def rpc(method, params, deadline) -> Any:
++            if method == "Player.GetProperties":
++                entered.set()
++                release.wait(3)
++            return original(method, params, deadline)
++
++        self.controller._rpc = rpc
++        self.addCleanup(release.set)
++        return entered, release
++
++    def test_explicit_status_returns_new_native_proof_for_the_same_ha_refresh(
++        self,
++    ) -> None:
++        self.playing_stale()
++        before = datetime.now(UTC)
++        mutations = [
++            call
++            for call in self.kodi.calls
++            if call[0] in {"Player.Open", "Player.Stop", "Player.SetRepeat"}
++        ]
++        proof = self.endpoint.command({"action": "status"})
++        self.assertEqual(proof["state"], "playing")
++        self.assertTrue(
++            proof["progressing"] and proof["file_matches"] and proof["owned"]
++        )
++        self.assertGreaterEqual(datetime.fromisoformat(proof["observed_at"]), before)
++        self.assertEqual(proof["request_id"], "ha-start")
++        self.assertEqual(
++            [
++                call
++                for call in self.kodi.calls
++                if call[0] in {"Player.Open", "Player.Stop", "Player.SetRepeat"}
++            ],
++            mutations,
++        )
++
++    def test_get_stays_nonblocking_while_the_observer_waits_on_native_io(self) -> None:
++        self.playing_stale()
++        entered, release = self.block_read()
++        try:
++            started = time.monotonic()
++            proof = self.endpoint.status()
++            self.assertLess(time.monotonic() - started, 0.2)
++            self.assertEqual(proof["state"], "unknown")
++            self.assertTrue(entered.wait(0.5))
++        finally:
++            release.set()
++
++    def test_explicit_status_times_out_with_no_playback_claim_and_no_periodic_poll(
++        self,
++    ) -> None:
++        self.playing_stale()
++        entered, release = self.block_read()
++        try:
++            started = time.monotonic()
++            proof = self.endpoint.command({"action": "status"})
++            elapsed = time.monotonic() - started
++            self.assertTrue(entered.is_set())
++            self.assertGreaterEqual(elapsed, 1.9)
++            self.assertLess(elapsed, 2.3)
++            self.assertEqual(proof["state"], "unknown")
++            self.assertFalse(proof["progressing"])
++            self.assertEqual(proof["error"], "observation_pending")
++        finally:
++            release.set()
++        self.assertEqual(
++            self.controller._reconciliation_wait(proof, None), (None, None)
++        )
++
++    def test_power_off_while_refresh_waits_never_returns_old_playing_proof(
++        self,
++    ) -> None:
++        self.playing_stale()
++        entered, release = self.block_read()
++        result, errors = [], []
++
++        def refresh() -> None:
++            try:
++                result.append(self.endpoint.command({"action": "status"}))
++            except Exception as error:  # noqa: BLE001 - surface worker failures in the test thread.
++                errors.append(error)
++
++        worker = threading.Thread(target=refresh)
++        worker.start()
++        try:
++            self.assertTrue(entered.wait(0.5))
++            self.controller.fence_for_power()
++        finally:
++            release.set()
++            worker.join(2.5)
++        self.assertFalse(worker.is_alive())
++        self.assertEqual(errors, [])
++        self.assertFalse(result[0]["progressing"])
++        self.assertNotEqual(result[0]["state"], "playing")
++        self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 1)
++
++    def test_idle_status_and_invalid_status_do_not_access_kodi(self) -> None:
++        self.assertEqual(self.endpoint.command({"action": "status"})["state"], "idle")
++        self.assertEqual(self.kodi.calls, [])
++        with self.assertRaisesRegex(ValueError, "invalid_fireplace_action"):
++            self.endpoint.command({"action": "status", "timeout": 100})
++        self.assertEqual(self.kodi.calls, [])
+diff --git a/tests/kodi_fireplace/test_phone_native_boundaries.py b/tests/kodi_fireplace/test_phone_native_boundaries.py
+index 5126df7..02307be 100644
+--- a/tests/kodi_fireplace/test_phone_native_boundaries.py
++++ b/tests/kodi_fireplace/test_phone_native_boundaries.py
+@@ -305,6 +305,7 @@ class DirectSiblingTrustTests(unittest.TestCase):
+             "ha_kodi_fireplace_policy.py",
+             "ha_kodi_fireplace_events.py",
+             "ha_kodi_fireplace_readiness.py",
++            "ha_host_ambient_media.py",
+         ):
+             for redirect in (False, True):
+                 with self.subTest(name=name, redirect=redirect):
+diff --git a/tests/kodi_fireplace/test_user_selected_catalog.py b/tests/kodi_fireplace/test_user_selected_catalog.py
+index b5c5508..c6cf495 100644
+--- a/tests/kodi_fireplace/test_user_selected_catalog.py
++++ b/tests/kodi_fireplace/test_user_selected_catalog.py
+@@ -88,7 +88,9 @@ class UserSelectedCatalogTests(fixtures.FixtureBase):
+         source["selectable"] = False
+         self.assertFalse(policy.admitted(source))
+ 
+-    def test_references_get_first_turn_without_starving_unseen_recordings(self) -> None:
++    def test_reference_boost_keeps_one_cycle_without_starving_unseen_recordings(
++        self,
++    ) -> None:
+         sources = [approved_source(self.root, "verified-a")]
+         sources.extend(
+             owner_selected(approved_source(self.root, f"reference-{index}"))
+@@ -96,7 +98,10 @@ class UserSelectedCatalogTests(fixtures.FixtureBase):
+         )
+         sources.append(approved_source(self.root, "verified-b"))
+         controller = self.make(sources)
+-        chosen = [controller.start(f"turn-{index}")["source_id"] for index in range(5)]
++        chosen = [controller.start("turn-0")["source_id"]]
++        chosen.extend(
++            controller.next(f"turn-{index}")["source_id"] for index in range(1, 5)
++        )
+         self.assertEqual(set(chosen[:3]), {f"reference-{index}" for index in range(3)})
+         self.assertEqual(set(chosen), {source["id"] for source in sources})
+         self.assertEqual(len(chosen), len(set(chosen)))
+diff --git a/tests/kodi_fireplace/test_weighted_cycle.py b/tests/kodi_fireplace/test_weighted_cycle.py
+new file mode 100644
+index 0000000..e9c6afd
+--- /dev/null
++++ b/tests/kodi_fireplace/test_weighted_cycle.py
+@@ -0,0 +1,257 @@
++# Copyright (c) 2026 alex-mextner
++"""Reuse the actual guinea-pig ordering without losing native media ownership."""
++
++from __future__ import annotations
++
++import json
++import time
++from typing import Any
++from unittest.mock import patch
++from uuid import uuid4
++
++import test_natural_advance as native
++import test_rotation as fixtures
++from test_source_admission import approved_source
++from test_user_selected_catalog import owner_selected
++
++rotation = fixtures.fireplace._rotation
++
++
++class WeightedCycleTests(fixtures.FixtureBase):
++    """Exercise durable queue and confirmed counts through real controller paths."""
++
++    event = native.NativeAdvanceTests.event
++    deliver = native.NativeAdvanceTests.deliver
++    arm = native.NativeAdvanceTests.arm
++
++    def make(self, names=("a", "b", "c"), *, sources=None, **options: Any) -> Any:
++        controller = fixtures.fireplace.FireplaceController(
++            self.kodi.rpc,
++            self.root / "owner.json",
++            sources=sources or [approved_source(self.root, name) for name in names],
++            auto_monitor=False,
++            operation_timeout=1,
++            poll_interval=0.001,
++            progress_interval=0.002,
++            chooser=lambda _items: None,
++            **options,
++        )
++        self.controllers.append(controller)
++        return controller
++
++    def test_native_start_counts_once_and_next_consumes_persisted_permutation(
++        self,
++    ) -> None:
++        controller = self.make()
++        first = controller.start("first")
++        self.assertEqual(first["source_id"], "a")
++        self.assertEqual(controller._policy.shows, {})
++        self.arm(controller)
++        self.arm(controller)  # A different event ID must not double-count AVStart.
++        self.assertEqual(controller._policy.shows, {"a": 1})
++        cycle = list(controller._policy.cycle)
++        self.assertEqual(cycle, ["b", "c"])
++        controller.close()
++        restarted = self.make()
++        self.assertEqual(restarted._policy.cycle, cycle)
++        self.assertEqual(restarted.next("after-restart")["source_id"], "b")
++        self.arm(restarted)
++        self.assertEqual(restarted.next("last")["source_id"], "c")
++        self.assertEqual(restarted._policy.cycle, [])
++        self.assertEqual(restarted._policy.shows, {"a": 1, "b": 1})
++        self.assertEqual(self.kodi.repeat, "off")
++
++    def test_eof_uses_the_existing_cycle_without_a_new_random_draw(self) -> None:
++        controller = self.make()
++        controller.start("first")
++        self.arm(controller)
++        ended = self.event(controller, "ended")
++        self.kodi.file, self.kodi.speed = None, 0
++        with patch.object(
++            rotation._ambient,
++            "weighted_order",
++            side_effect=AssertionError("EOF redrew order"),
++        ):
++            self.deliver(controller, ended)
++        self.assertEqual(controller.status()["source_id"], "b")
++        self.assertEqual(controller._policy.cycle, ["c"])
++        self.assertEqual(controller._policy.shows, {"a": 1})
++
++    def test_explicit_start_draws_again_but_preflight_does_not_write_or_draw(
++        self,
++    ) -> None:
++        controller = self.make()
++        controller.start("first")
++        before = controller._policy.path.read_bytes()
++        order = rotation._ambient.weighted_order
++        with patch.object(rotation._ambient, "weighted_order", wraps=order) as weighted:
++            self.assertTrue(controller.preflight("read-only")["available"])
++            self.assertEqual(controller._policy.path.read_bytes(), before)
++            weighted.assert_not_called()
++            controller.start("new-cycle")
++            self.assertEqual(weighted.call_count, 1)
++
++    def test_shared_es_counts_and_favorite_are_weights_without_post_sort(self) -> None:
++        # The rare recording wins the exact ES comparison even though its last
++        # playback timestamp is newer. A timestamp sort would reverse this.
++        controller = self.make(("rare", "frequent"))
++        controller._policy.shows = {"rare": 0, "frequent": 10}
++        controller._policy.history = {"rare": 200.0, "frequent": 100.0}
++        controller.preference("frequent", "favorite")
++        controller._draw = lambda: 0.5
++        self.assertEqual(controller.start("weighted")["source_id"], "rare")
++
++    def test_local_alias_stays_first_inside_one_content_position(self) -> None:
++        local = approved_source(self.root, "local", content_id="shared")
++        online = owner_selected(
++            {**local, "id": "online", "kind": "youtube", "youtube_id": "abcdefghij0"}
++        )
++        other = approved_source(self.root, "other")
++        resolved = []
++
++        def resolve(source, _deadline) -> dict[str, Any]:
++            resolved.append(source["id"])
++            return {"file": source["path"], "title": source["title"]}
++
++        controller = self.make(sources=[online, other, local], resolver=resolve)
++        self.assertEqual(controller.start("local-first")["source_id"], "local")
++        self.arm(controller)
++        self.assertEqual(controller._policy.shows, {"shared": 1})
++        self.assertEqual(controller._policy.cycle, ["other"])
++        self.assertEqual(resolved, ["local"])
++
++    def test_failed_preparation_does_not_count_and_does_not_recur_in_cycle(
++        self,
++    ) -> None:
++        controller = self.make()
++
++        def resolve(source, _deadline) -> dict[str, Any]:
++            if source["id"] == "a":
++                message = "offline"
++                raise rotation.SourceUnavailable(message)
++            return {"file": source["path"], "title": source["title"]}
++
++        controller._resolver = resolve
++        self.assertEqual(controller.start("fallback")["source_id"], "b")
++        self.assertEqual(controller._policy.shows, {})
++        self.assertEqual(controller._policy.cycle, ["c"])
++        self.arm(controller)
++        self.assertEqual(controller.next("next")["source_id"], "c")
++        self.assertEqual(controller._policy.shows, {"b": 1})
++
++    def test_rejected_open_restores_cycle_and_does_not_count(self) -> None:
++        controller = self.make()
++        controller.start("first")
++        before = list(controller._policy.cycle)
++        original = controller._rpc
++
++        def reject(method, params, deadline) -> Any:
++            if method == "Player.Open":
++                message = "revoked"
++                raise fixtures.fireplace.RpcNotDispatchedError(message)
++            return original(method, params, deadline)
++
++        controller._rpc = reject
++        with self.assertRaises(fixtures.fireplace.FireplaceError):
++            controller.next("rejected")
++        self.assertEqual(controller._policy.cycle, before)
++        self.assertEqual(controller._policy.shows, {})
++
++    def test_excluded_and_cooling_recordings_cannot_enter_automatic_cycle(self) -> None:
++        now = [1000.0]
++        controller = self.make(wall_clock=lambda: now[0])
++        controller.start("first")
++        self.arm(controller)
++        controller.preference("b", "exclude")
++        controller._policy.remember("c")
++        ended = self.event(controller, "ended")
++        self.kodi.file, self.kodi.speed = None, 0
++        self.deliver(controller, ended)
++        self.assertEqual(controller.status()["state"], "idle")
++        self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 1)
++
++    def test_policy_migration_keeps_history_and_atomic_native_deduplication(
++        self,
++    ) -> None:
++        path = self.root / "fireplace-policy.json"
++        path.write_text(
++            json.dumps(
++                {"version": 1, "history": {"a": 100.0}, "preferences": {"b": "exclude"}}
++            )
++        )
++        controller = self.make()
++        self.assertEqual(controller._policy.history, {"a": 100.0})
++        self.assertEqual(controller._policy.preferences, {"b": "exclude"})
++        attempt = str(uuid4())
++        self.assertTrue(controller._policy.record_started("a", attempt))
++        reloaded = rotation._policy.SourcePolicy(
++            path, controller._write_state, time.time
++        )
++        self.assertFalse(reloaded.record_started("a", attempt))
++        self.assertEqual(reloaded.shows, {"a": 1})
++        original = reloaded.writer
++        reloaded.writer = lambda _path, _value: (_ for _ in ()).throw(
++            OSError("disk full")
++        )
++        with self.assertRaises(OSError):
++            reloaded.record_started("a", str(uuid4()))
++        self.assertEqual(reloaded.shows, {"a": 1})
++        reloaded.writer = original
++        self.assertEqual(json.loads(path.read_text())["shows"], {"a": 1})
++
++    def test_eof_refills_an_exhausted_unavailable_remainder_within_the_same_request(
++        self,
++    ) -> None:
++        now = [1000.0]
++        controller = self.make(wall_clock=lambda: now[0])
++        controller.start("first")
++        self.arm(controller)
++        now[0] += 1
++        controller.next("second")
++        self.arm(controller)
++        self.assertEqual(controller._policy.cycle, ["c"])
++        (self.root / "c.webm").unlink()
++        now[0] += 3601
++        ended = self.event(controller, "ended")
++        self.kodi.file, self.kodi.speed = None, 0
++        started = time.monotonic()
++        self.deliver(controller, ended)
++        self.assertLess(time.monotonic() - started, 1.3)
++        self.assertEqual(controller.status()["state"], "playing")
++        self.assertEqual(controller.status()["source_id"], "a")
++        self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 3)
++        self.assertNotIn("c", controller._policy.shows)
++
++    def test_native_pause_during_actual_hashing_preserves_the_next_position(
++        self,
++    ) -> None:
++        controller = self.make()
++        controller.start("first")
++        self.arm(controller)
++        original_file = self.kodi.file
++        digest = rotation._local_digest
++        interrupted = []
++
++        def pause_hash(stream, deadline, cancelled) -> str:
++            interrupted.append(controller._pending["source_id"])
++            self.kodi.speed = 0
++            controller.native_event(self.event(controller, "paused"))
++            return digest(stream, deadline, cancelled)
++
++        with patch.object(rotation, "_local_digest", side_effect=pause_hash):
++            self.deliver(controller, self.event(controller, "failed"))
++        self.assertEqual(interrupted, ["b"])
++        self.assertEqual(self.kodi.file, original_file)
++        self.assertEqual(self.kodi.speed, 0)
++        self.assertEqual(controller._policy.cycle, ["b", "c"])
++        self.assertEqual(
++            json.loads(controller._policy.path.read_text())["cycle"], ["b", "c"]
++        )
++        self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 1)
++        self.kodi.speed = 1
++        self.deliver(controller, self.event(controller, "resumed"))
++        ended = self.event(controller, "ended")
++        self.kodi.file, self.kodi.speed = None, 0
++        self.deliver(controller, ended)
++        self.assertEqual(controller.status()["source_id"], "b")
++        self.assertEqual(controller._policy.shows, {"a": 1})
+diff --git a/tests/kodi_fireplace_ha/test_fresh_status_rest.py b/tests/kodi_fireplace_ha/test_fresh_status_rest.py
+new file mode 100644
+index 0000000..7bca5a9
+--- /dev/null
++++ b/tests/kodi_fireplace_ha/test_fresh_status_rest.py
+@@ -0,0 +1,95 @@
++# Copyright (c) 2026 alex-mextner
++"""Validate the real YAML with HA's native REST schema and HTTP transport."""
++
++from __future__ import annotations
++
++import json
++import tempfile
++import unittest
++from datetime import UTC, datetime
++from pathlib import Path
++
++from aiohttp import web
++from homeassistant import loader
++from homeassistant.components.rest import create_rest_data_from_config
++from homeassistant.components.rest.schema import CONFIG_SCHEMA
++from homeassistant.core import HomeAssistant
++from homeassistant.helpers import frame
++from homeassistant.helpers.template import Template
++from test_living_room_fireplace import load_package
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++class FreshRestTransportTests(unittest.IsolatedAsyncioTestCase):
++    """One explicit sensor refresh must receive the fresh POST response itself."""
++
++    async def test_actual_sensor_uses_bounded_status_post_with_native_ha_transport(
++        self,
++    ) -> None:
++        with tempfile.TemporaryDirectory() as directory:
++            hass = HomeAssistant(directory)
++            loader.async_setup(hass)
++            frame.async_setup(hass)
++            package = load_package(ROOT / "packages/living_room_fireplace.yaml")
++            raw = package["rest"][0]
++            config = CONFIG_SCHEMA({"rest": package["rest"]})["rest"][0]
++            calls = []
++
++            async def status(request: web.Request) -> web.Response:
++                payload = await request.text()
++                calls.append((request.method, payload, dict(request.headers)))
++                if request.method == "POST" and json.loads(payload) == {
++                    "action": "status"
++                }:
++                    return web.json_response(
++                        {
++                            "state": "playing",
++                            "owned": True,
++                            "file_matches": True,
++                            "progressing": True,
++                            "repeat": "off",
++                            "request_id": "ha-current",
++                            "observed_at": datetime.now(UTC).isoformat(),
++                            "error": None,
++                        }
++                    )
++                return web.json_response(
++                    {
++                        "state": "unknown",
++                        "progressing": False,
++                        "error": "stale_observation",
++                    }
++                )
++
++            app = web.Application()
++            app.router.add_route("*", "/kodi/fireplace", status)
++            runner = web.AppRunner(app)
++            await runner.setup()
++            site = web.TCPSite(runner, "127.0.0.1", 0)
++            await site.start()
++            try:
++                port = site._server.sockets[0].getsockname()[1]
++                config["resource"] = f"http://127.0.0.1:{port}/kodi/fireplace"
++                rest = create_rest_data_from_config(hass, config)
++                await rest.async_update()
++                self.assertIsNone(rest.last_exception)
++                proof = json.loads(rest.data)
++                state = Template(raw["sensor"][0]["value_template"], hass).async_render(
++                    {"value_json": proof}
++                )
++                self.assertEqual(state, "playing")
++                self.assertTrue(
++                    proof["owned"] and proof["file_matches"] and proof["progressing"]
++                )
++                self.assertEqual(len(calls), 1)
++                method, payload, headers = calls[0]
++                self.assertEqual(method, "POST")
++                self.assertEqual(json.loads(payload), {"action": "status"})
++                self.assertEqual(headers["X-HA-Host-Token"], "host_actions_token")
++                self.assertEqual(headers["Content-Type"], "application/json")
++                self.assertEqual(raw["timeout"], 3)
++                self.assertEqual(raw["scan_interval"], 86400)
++            finally:
++                await runner.cleanup()
++                await hass.async_stop(force=True)
+diff --git a/tests/kodi_fireplace_ha/test_guinea_pig_playback.py b/tests/kodi_fireplace_ha/test_guinea_pig_playback.py
+new file mode 100644
+index 0000000..fe8f252
+--- /dev/null
++++ b/tests/kodi_fireplace_ha/test_guinea_pig_playback.py
+@@ -0,0 +1,156 @@
++# Copyright (C) 2026 alex-mextner
++"""Run the actual guinea HA script and REST template through native HA."""
++
++import importlib.util
++import json
++import tempfile
++import unittest
++from contextlib import suppress
++from copy import deepcopy
++from pathlib import Path
++
++import test_living_room_fireplace as fixtures
++from homeassistant import loader
++from homeassistant.core import Context, HomeAssistant, SupportsResponse
++from homeassistant.exceptions import HomeAssistantError
++from homeassistant.helpers import config_validation as cv
++from homeassistant.helpers import frame
++from homeassistant.helpers.script import Script
++from homeassistant.helpers.template import Template
++
++ROOT = Path(__file__).resolve().parents[2]
++_spec = importlib.util.spec_from_file_location(
++    "ambient_order", ROOT / "scripts/host/ha_host_ambient_media.py"
++)
++ambient = importlib.util.module_from_spec(_spec)
++_spec.loader.exec_module(ambient)
++
++
++class GuineaPlaybackControls(unittest.IsolatedAsyncioTestCase):
++    """Keep power and the existing counter outside the pure ordering operation."""
++
++    async def asyncSetUp(self) -> None:
++        self.temp = tempfile.TemporaryDirectory()
++        self.hass = HomeAssistant(self.temp.name)
++        loader.async_setup(self.hass)
++        frame.async_setup(self.hass)
++        self.config = json.loads(
++            (ROOT / "scripts/ha/morskie_svinki_na_proektore.json").read_text()
++        )
++        self.package = fixtures.load_package(ROOT / "packages/ambient_media.yaml")
++        self.calls = []
++        self.items = [
++            {"description": "youtube:source00001\nshows:9"},
++            {"description": "youtube:source00002\nshows:0"},
++            {"description": "youtube:source00003"},
++        ]
++        self.failure = False
++        for domain, service in [
++            ("todo", "get_items"),
++            ("rest_command", "host_ambient_media_order"),
++            ("script", "projector_start_for_playback"),
++            ("kodi", "call_method"),
++            ("media_player", "media_stop"),
++        ]:
++            self.hass.services.async_register(
++                domain,
++                service,
++                self.boundary,
++                supports_response=SupportsResponse.OPTIONAL,
++            )
++        self.hass.states.async_set("media_player.home", "idle")
++        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")
++        self.script = Script(
++            self.hass,
++            cv.SCRIPT_SCHEMA(fixtures.short_timeouts(self.config["sequence"])),
++            "morskie_svinki_na_proektore",
++            "script",
++            script_mode="single",
++        )
++
++    async def asyncTearDown(self) -> None:
++        await self.script.async_stop()
++        await self.hass.async_stop()
++        self.temp.cleanup()
++
++    async def boundary(self, call) -> dict:
++        name = call.domain + "." + call.service
++        data = deepcopy(dict(call.data))
++        self.calls.append((name, data))
++        if name == "todo.get_items":
++            self.assertEqual(data["status"], "needs_action")
++            return {"todo.morskie_svinki": {"items": deepcopy(self.items)}}
++        if name == "rest_command.host_ambient_media_order":
++            if self.failure:
++                return {"status": 503, "content": {"ok": False}}
++            payload = self.package["rest_command"]["host_ambient_media_order"][
++                "payload"
++            ]
++            body = json.loads(
++                Template(payload, self.hass).async_render(data, parse_result=False)
++            )
++            return {
++                "status": 200,
++                "content": {"ok": True, **ambient.order_request(body)},
++            }
++        if name == "script.projector_start_for_playback":
++            return {"ready": True}
++        return {}
++
++    async def test_actual_script_uses_shared_order_before_power_and_preserves_counts(
++        self,
++    ) -> None:
++        original = deepcopy(self.items)
++        result = await self.script.async_run({}, context=Context())
++        order = result.service_response["order"]
++        self.assertEqual(
++            {row["id"] for row in order}, {"source00001", "source00002", "source00003"}
++        )
++        self.assertEqual(self.items, original)
++        self.assertEqual(
++            [name for name, _ in self.calls[:3]],
++            [
++                "todo.get_items",
++                "rest_command.host_ambient_media_order",
++                "script.projector_start_for_playback",
++            ],
++        )
++        playlist = next(
++            data
++            for name, data in self.calls
++            if name == "kodi.call_method" and data["method"] == "Playlist.Add"
++        )
++        self.assertEqual(
++            playlist["item"],
++            [
++                {"file": "plugin://plugin.video.youtube/play/?video_id=" + row["id"]}
++                for row in order
++            ],
++        )
++
++    async def test_failed_order_and_empty_todo_never_reach_power_or_native_player(
++        self,
++    ) -> None:
++        for empty in (False, True):
++            self.calls.clear()
++            self.failure = not empty
++            if empty:
++                self.items = []
++            with suppress(HomeAssistantError):
++                await self.script.async_run({}, context=Context())
++            self.assertEqual(
++                [name for name, _ in self.calls],
++                ["todo.get_items", "rest_command.host_ambient_media_order"],
++            )
++
++    def test_existing_playback_tail_is_retained_exactly(self) -> None:
++        old = json.loads(
++            (
++                ROOT / "tests/fireplace_media/fixtures/guinea-pig-playback-before.json"
++            ).read_text()
++        )
++        self.assertEqual(self.config["sequence"][5:], old["sequence"][2:])
++        self.assertEqual(
++            {key: value for key, value in self.config.items() if key != "sequence"},
++            {key: value for key, value in old.items() if key != "sequence"},
++        )
