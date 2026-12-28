@@ -301,7 +301,11 @@ class DirectSiblingTrustTests(unittest.TestCase):
     def test_isolated_entry_rejects_redirected_or_writable_direct_siblings(
         self,
     ) -> None:
-        for name in ("ha_kodi_fireplace_policy.py", "ha_kodi_fireplace_events.py"):
+        for name in (
+            "ha_kodi_fireplace_policy.py",
+            "ha_kodi_fireplace_events.py",
+            "ha_kodi_fireplace_readiness.py",
+        ):
             for redirect in (False, True):
                 with self.subTest(name=name, redirect=redirect):
                     self._check(name, redirect)

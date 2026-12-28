@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Fireplace HTTP glue and bounded Kodi shutdown for the host bridge."""
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ def _load_host_module(name: str) -> Any:
 
 _fireplace_module = _load_host_module("ha_kodi_fireplace")
 _manifest_module = _load_host_module("ha_kodi_youtube_manifest")
+_readiness_module = _load_host_module("ha_kodi_fireplace_readiness")
 FireplaceError = _fireplace_module.FireplaceError
 RpcNotDispatchedError = _fireplace_module.RpcNotDispatchedError
 ManifestError = _manifest_module.ManifestError
@@ -58,6 +60,13 @@ class FireplaceEndpoints:
         self._controller = None
         self._media_rpc = None
         self._lock = threading.Lock()
+        self._readiness = _readiness_module.NativeListenerReadiness(
+            self.rpc,
+            config_dir,
+            _fireplace_module.atomic_json,
+            RpcNotDispatchedError,
+            (_fireplace_module.RpcTransportError,),
+        )
 
     def _audit_rpc(
         self,
@@ -146,7 +155,9 @@ class FireplaceEndpoints:
         with self._lock:
             if self._controller is None:
                 self._controller = _fireplace_module.FireplaceController(
-                    self._controller_rpc, self.config_dir / "fireplace-owner.json"
+                    self._controller_rpc,
+                    self.config_dir / "fireplace-owner.json",
+                    before_open=self._readiness.prepare,
                 )
                 self._controller.start_monitor()
             return self._controller
@@ -183,6 +194,13 @@ class FireplaceEndpoints:
             error_message = "invalid_fireplace_action"
             raise self.invalid_input(error_message)
         action = payload["action"]
+        if action == "listener_ready":
+            try:
+                accepted = self._readiness.acknowledge(payload)
+            except ValueError as error:
+                error_message = "invalid_listener_readiness"
+                raise self.invalid_input(error_message) from error
+            return {"accepted": accepted}
         if action in {"start", "next", "preflight"}:
             self._validate_request(payload)
             controller = self.controller()
@@ -193,15 +211,19 @@ class FireplaceEndpoints:
             self._validate_preference(payload)
             return self.controller().preference(payload.get("source_id"), action)
         if action == "event":
-            event = {key: value for key, value in payload.items() if key != "action"}
-            try:
-                _fireplace_module.FireplaceController.validate_event(event)
-            except ValueError as error:
-                error_message = "invalid_fireplace_event"
-                raise self.invalid_input(error_message) from error
-            return self.controller().native_event(event)
+            return self._native_event(payload)
         error_message = "invalid_fireplace_action"
         raise self.invalid_input(error_message)
+
+    def _native_event(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Validate the native event before constructing its playback controller."""
+        event = {key: value for key, value in payload.items() if key != "action"}
+        try:
+            _fireplace_module.FireplaceController.validate_event(event)
+        except ValueError as error:
+            error_message = "invalid_fireplace_event"
+            raise self.invalid_input(error_message) from error
+        return self.controller().native_event(event)
 
     def _power_failure(self, outcome: str, error: Exception) -> None:
         """Keep local reconciliation diagnostics from delaying native shutdown."""

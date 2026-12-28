@@ -24,6 +24,7 @@ FIREPLACE_SPECS = (
     "ha_kodi_fireplace_rotation",
     "ha_kodi_fireplace_events",
     "ha_kodi_fireplace_policy",
+    "ha_kodi_fireplace_readiness",
     "ha_kodi_youtube_manifest",
 )
 
