@@ -1,4 +1,5 @@
-"""Select fresh verified sources around durable Kodi repeat ownership."""
+# Copyright (c) 2026 alex-mextner
+"""Select fresh admitted sources around durable Kodi repeat ownership."""
 
 from __future__ import annotations
 
@@ -294,12 +295,14 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         progress_interval: float = 0.25,
         chooser: Callable[[list[dict[str, Any]]], None] | None = None,
         wall_clock: Callable[[], float] = time.time,
+        before_open: Callable[[float, Callable[[], None]], None] | None = None,
         **owner_options: Any,
     ) -> None:
         """Bind the transport, persistence and repeat-owner dependencies."""
         self.Error = error_type
         self.NotDispatched = rejected_error_type or error_type
         self._rpc = rpc
+        self._before_open = before_open
         self._write_state = state_writer
         self._receipt = Path(receipt_path)
         self._local_cache = _policy.LocalAssetCache(
@@ -699,6 +702,9 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         if params != {"item": {"file": VIRTUAL_FILE}}:
             error_message = "invalid_open"
             raise self.Error(error_message)
+        if self._before_open is not None:
+            self._before_open(deadline, self._check_cancelled)
+        self._check_deadline(deadline)
         self._pending["phase"] = "opening"
         self._store()
         reservation = None
@@ -968,9 +974,19 @@ class RotatingFireplaceController(_events.FireplaceEvents):
     def _candidate_priority(self, item: dict[str, Any]) -> tuple[bool, float, bool]:
         content = item["content_id"]
         stamp = self._policy.history.get(content)
-        favorite = self._policy.preferences.get(content) == "favorite"
-        # Unseen footage stays first. Favorites get one hour of recency priority;
-        # footage unseen for longer still wins, without starving the whole catalog.
+        # The choice belongs to the footage, including an independently
+        # verified local cache. A URL-only bonus would bypass the local alias.
+        selected = any(
+            _policy.admitted(source)
+            and source["content_id"] == content
+            and _policy.user_selected(source)
+            for source in self._sources
+        )
+        default = "favorite" if selected else "normal"
+        favorite = self._policy.preferences.get(content, default) == "favorite"
+        # Unseen footage stays first. Explicit choices receive favorite priority
+        # until the owner changes that preference. The one-hour bonus cannot
+        # starve footage which has not played or was played much longer ago.
         return (
             stamp is not None,
             (stamp or 0) - (_policy.REPLAY_INTERVAL if favorite else 0),
@@ -1103,7 +1119,12 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         print(json.dumps(value, sort_keys=True), file=sys.stderr, flush=True)  # noqa: T201
 
     def _prepare(
-        self, source: dict[str, Any], request: dict[str, Any], deadline: float
+        self,
+        source: dict[str, Any],
+        request: dict[str, Any],
+        deadline: float,
+        *,
+        resolve_until: float | None = None,
     ) -> None:
         self._check_deadline(deadline)
         attempt_id = str(uuid4())
@@ -1112,6 +1133,9 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             **request,
             "source_id": source["id"],
             "source_kind": source["kind"],
+            "selection_basis": "user_selected"
+            if _policy.user_selected(source)
+            else "verified",
             "content_id": source["content_id"],
             "duration_seconds": source["duration_seconds"],
             "autoplay_armed": False,
@@ -1126,6 +1150,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             deadline - min(3.0, self._timeout / 3),
             time.monotonic() + SOURCE_PREPARATION_TIMEOUT,
         )
+        if resolve_until is not None:
+            resolve_deadline = min(resolve_deadline, resolve_until)
         started = time.monotonic()
         self._preparation_diagnostic(
             "source_preparation_started", started, resolve_deadline
@@ -1285,6 +1311,37 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             for source in candidates
         )
 
+    def _preparation_slot(
+        self,
+        candidates: list[dict[str, Any]],
+        index: int,
+        dispatched: set[str],
+        deadline: float,
+    ) -> tuple[dict[str, Any], float | None]:
+        """Reserve a normal preparation allowance for an eligible local fallback."""
+        source = candidates[index]
+        if source["kind"] == "local":
+            return source, None
+        for local_index in range(index + 1, len(candidates)):
+            local = candidates[local_index]
+            if (
+                local["kind"] != "local"
+                or local["content_id"] in dispatched
+                or not self._policy.eligible(
+                    local, cooldown=self._automatic_epoch is not None
+                )
+            ):
+                continue
+            reserve = min(SOURCE_PREPARATION_TIMEOUT, self._timeout / 2)
+            fallback_start = deadline - reserve
+            if time.monotonic() < fallback_start:
+                return source, fallback_start
+            # Try the local source now without discarding untried online sources;
+            # they can still succeed if this local file is missing or has changed.
+            candidates.insert(index, candidates.pop(local_index))
+            return local, None
+        return source, None
+
     def _run_candidates(
         self,
         candidates: list[dict[str, Any]],
@@ -1294,7 +1351,9 @@ class RotatingFireplaceController(_events.FireplaceEvents):
     ) -> dict[str, Any]:
         resolution_timed_out = opened_source = False
         dispatched_content = set()
-        for index, source in enumerate(candidates):
+        candidates = list(candidates)
+        for index in range(len(candidates)):
+            source = candidates[index]
             self._check_cancelled()
             if time.monotonic() >= deadline:
                 break
@@ -1302,8 +1361,11 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 source, cooldown=self._automatic_epoch is not None
             ):
                 continue
+            source, resolve_until = self._preparation_slot(
+                candidates, index, dispatched_content, deadline
+            )
             try:
-                self._prepare(source, request, deadline)
+                self._prepare(source, request, deadline, resolve_until=resolve_until)
                 opened = self._open_owned(deadline)
             except SourceUnavailable as error:
                 resolution_timed_out |= isinstance(error, SourceResolutionTimeoutError)

@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """
 Verified fireplace playback with durable, narrowly owned repeat cleanup.
 
@@ -39,6 +40,8 @@ STARTUP_ERROR_CODES = frozenset(
         "invalid_player_state",
         "invalid_repeat_state",
         "invalid_speed_state",
+        "listener_probe_busy",
+        "listener_unavailable",
         "loop_unconfirmed",
         "owner_unreadable",
         "previous_owner_pending",
