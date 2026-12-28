@@ -89,7 +89,9 @@ jobs:
           task_started=$SECONDS
           printf '%s start log=%s\n' "$(date -Is)" "$task_log"
           trap 'rc=$?; printf "%s complete rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
-          python3 -m pip install 'homeassistant==2026.9.3'
+          # Exact requirements of the REST component in the pinned HA version.
+          python3 -m pip install \
+            'homeassistant==2026.9.3' 'jsonpath-python==1.1.6' 'xmltodict==1.0.4'
       - name: Execute the real power and fireplace scripts in Home Assistant
         run: python3 scripts/ci/phone_runtime_artifact.py receipt ha --out .ci/phone/ha
       - name: Collect automatic private diagnostic logs

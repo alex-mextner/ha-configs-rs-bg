@@ -57,7 +57,9 @@ jobs:
           task_started=$SECONDS
           trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
           printf '%s starting log=%s\n' "$(date -Is)" "$task_log"
-          python3 -m pip install 'homeassistant==2026.9.3'
+          # Exact requirements of the REST component in the pinned HA version.
+          python3 -m pip install \
+            'homeassistant==2026.9.3' 'jsonpath-python==1.1.6' 'xmltodict==1.0.4'
           python3 -m unittest discover -s tests/kodi_fireplace_ha -v
       - uses: actions/upload-artifact@v4
         if: always()
