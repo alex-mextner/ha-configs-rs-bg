@@ -305,6 +305,7 @@ class DirectSiblingTrustTests(unittest.TestCase):
             "ha_kodi_fireplace_policy.py",
             "ha_kodi_fireplace_events.py",
             "ha_kodi_fireplace_readiness.py",
+            "ha_host_ambient_media.py",
         ):
             for redirect in (False, True):
                 with self.subTest(name=name, redirect=redirect):

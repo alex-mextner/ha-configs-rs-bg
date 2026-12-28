@@ -1,3 +1,4 @@
+# Copyright (c) 2026 alex-mextner
 """Native lifecycle and bounded recovery for a durable fireplace controller."""
 
 from __future__ import annotations
@@ -584,6 +585,7 @@ class FireplaceEvents:
             identity, event
         ):
             return
+        self._policy.record_started(identity["content_id"], identity["attempt_id"])
         identity.update(
             autoplay_armed=True,
             autoplay_paused=proof["state"] == "paused",

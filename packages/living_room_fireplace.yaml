@@ -32,8 +32,11 @@ rest_command:
 
 rest:
   - resource: http://172.20.0.1:8787/kodi/fireplace
+    method: POST
+    payload: '{"action":"status"}'
     headers:
       X-HA-Host-Token: !secret host_actions_token
+      Content-Type: application/json
     scan_interval: 86400
     timeout: 3
     sensor:

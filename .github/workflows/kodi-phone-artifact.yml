@@ -11,6 +11,9 @@ on:
       - "tests/kodi_fireplace_ha/**"
       - "requirements/kodi-phone-host.txt"
       - "packages/living_room_fireplace.yaml"
+      - "packages/ambient_media.yaml"
+      - "scripts/ha/morskie_svinki_na_proektore.json"
+      - "tests/fireplace_media/fixtures/guinea-pig-playback-before.json"
       - "docs/kodi-phone-*"
   pull_request:
     paths:
@@ -22,6 +25,9 @@ on:
       - "tests/kodi_fireplace_ha/**"
       - "requirements/kodi-phone-host.txt"
       - "packages/living_room_fireplace.yaml"
+      - "packages/ambient_media.yaml"
+      - "scripts/ha/morskie_svinki_na_proektore.json"
+      - "tests/fireplace_media/fixtures/guinea-pig-playback-before.json"
       - "docs/kodi-phone-*"
   workflow_dispatch:
 
