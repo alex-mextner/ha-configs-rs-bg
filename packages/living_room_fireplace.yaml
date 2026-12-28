@@ -50,6 +50,8 @@ rest:
           - launch_started_at
           - source_id
           - source_kind
+          - selection_basis
+          - verification_status
           - title
           - progressing
 
@@ -62,7 +64,7 @@ homeassistant:
 script:
   living_room_fireplace:
     alias: Камин на проекторе
-    description: Проверяет доступность настоящей записи, включает проектор и запускает камин без зацикливания.
+    description: Проверяет доступность выбранной записи, включает проектор и запускает камин без зацикливания.
     mode: queued
     max: 3
     max_exceeded: error
@@ -92,7 +94,7 @@ script:
              or fireplace_preflight.content.get('available') is not true
              or fireplace_preflight.content.get('request_id') != fireplace_request.id }}
         then:
-          - stop: Сейчас нет другой доступной проверенной записи камина. Проектор не включён.
+          - stop: Сейчас нет другой доступной записи камина. Проектор не включён.
             error: true
       # Publish an existing pair after cold startup before testing its contract.
       # A refresh does not issue a power intent; unavailable pairs still fail below.
@@ -220,7 +222,7 @@ script:
 
   living_room_fireplace_next:
     alias: Следующий камин
-    description: Показывает другую проверенную запись, когда камин уже включён.
+    description: Показывает другую доступную запись, когда камин уже включён.
     icon: mdi:skip-next
     mode: single
     sequence:
@@ -238,7 +240,7 @@ script:
              or fireplace_control.content.get('progressing') is not true
              or fireplace_control.content.get('repeat') != 'off' }}
         then:
-          - stop: Другой проверенный камин сейчас недоступен.
+          - stop: Другой камин сейчас недоступен.
             error: true
       - action: homeassistant.update_entity
         target:

@@ -451,6 +451,97 @@
           "docs/fireplace-media/2026-11-29/current-validation.json"
         ]
       }
+    },
+    {
+      "id": "youtube-WEwmnDa2s9k",
+      "kind": "youtube",
+      "youtube_id": "WEwmnDa2s9k",
+      "title": "Камин Лены — длинная запись",
+      "source": "https://www.youtube.com/watch?v=WEwmnDa2s9k",
+      "content_id": "recording-WEwmnDa2s9k",
+      "duration_seconds": 42897,
+      "selectable": true,
+      "selection": {
+        "basis": "user_selected",
+        "requested_on": "2026-12-06",
+        "evidence": [
+          "docs/living-room-fireplace.md#explicitly-selected-recordings"
+        ]
+      },
+      "verification": {
+        "status": "rejected",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": 82.15,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/reference-dispositions.json"
+        ],
+        "historical_review_date": "2026-11-29"
+      },
+      "selection_note": "Selected again by the owner on 2026-12-06. The existing sample proves an 82.15-second video repeat; this remains a user choice, not a verified continuous recording."
+    },
+    {
+      "id": "youtube-q87NJ-696WM",
+      "kind": "youtube",
+      "youtube_id": "q87NJ-696WM",
+      "title": "Камин Лены — два часа",
+      "source": "https://www.youtube.com/watch?v=q87NJ-696WM",
+      "content_id": "recording-q87NJ-696WM",
+      "duration_seconds": 7776,
+      "selectable": true,
+      "selection": {
+        "basis": "user_selected",
+        "requested_on": "2026-12-06",
+        "evidence": [
+          "docs/living-room-fireplace.md#explicitly-selected-recordings"
+        ]
+      },
+      "verification": {
+        "status": "rejected",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/reference-dispositions.json"
+        ],
+        "disclosure": "altered_or_generated_sound_or_visuals",
+        "historical_review_date": "2026-11-29"
+      },
+      "selection_note": "Selected again by the owner on 2026-12-06. The creator disclosure covers altered/generated sound OR visuals; it does not specifically prove an AI-generated picture. This remains a user choice, not verified real footage."
+    },
+    {
+      "id": "youtube-nHLrPFCkhN4",
+      "kind": "youtube",
+      "youtube_id": "nHLrPFCkhN4",
+      "title": "Камин Лены — 52 минуты",
+      "source": "https://www.youtube.com/watch?v=nHLrPFCkhN4",
+      "content_id": "recording-nHLrPFCkhN4",
+      "duration_seconds": 3154,
+      "selectable": true,
+      "selection": {
+        "basis": "user_selected",
+        "requested_on": "2026-12-06",
+        "evidence": [
+          "docs/living-room-fireplace.md#explicitly-selected-recordings"
+        ]
+      },
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/reference-dispositions.json"
+        ],
+        "historical_review_date": "2026-11-29"
+      },
+      "selection_note": "Selected again by the owner on 2026-12-06. The previous 228-second sample did not establish whole-recording authenticity or recurrence. No complete verification is asserted."
     }
   ]
 }

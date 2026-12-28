@@ -1,4 +1,5 @@
-"""Fail-closed fireplace admission and durable recording preferences/history."""
+# Copyright (c) 2026 alex-mextner
+"""Explicit media admission and durable recording preferences/history."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ import os
 import re
 import stat
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -29,8 +30,27 @@ def _recurrence_allowed(value: Any) -> bool:
     )
 
 
+def user_selected(source: dict[str, Any]) -> bool:
+    """Recognize an explicit catalog choice independently of media verification."""
+    selection = source.get("selection")
+    if not isinstance(selection, dict) or selection.get("basis") != "user_selected":
+        return False
+    evidence = selection.get("evidence")
+    if (
+        not isinstance(evidence, list)
+        or not evidence
+        or any(not isinstance(item, str) or not item.strip() for item in evidence)
+    ):
+        return False
+    try:
+        date.fromisoformat(selection["requested_on"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def admitted(source: dict[str, Any]) -> bool:
-    """Require reviewed provenance and both independent recurrence assessments."""
+    """Admit explicit owner choices or independently verified recordings."""
     proof = source.get("verification")
     if not isinstance(proof, dict) or source.get("selectable", True) is not True:
         return False
@@ -41,7 +61,17 @@ def admitted(source: dict[str, Any]) -> bool:
         or type(duration) not in {int, float}
         or not math.isfinite(duration)
         or duration <= 0
-        or proof.get("status") != "approved"
+    ):
+        return False
+    # A choice is not a quality claim. Preserve all previous rejected/unknown
+    # findings and never let metadata discovery invent this separate decision.
+    return user_selected(source) or _verified(proof)
+
+
+def _verified(proof: dict[str, Any]) -> bool:
+    """Require reviewed provenance and both independent recurrence assessments."""
+    if (
+        proof.get("status") != "approved"
         or proof.get("real_recording") is not True
         or proof.get("room_visible") is not True
     ):
@@ -62,6 +92,17 @@ def admitted(source: dict[str, Any]) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     return stamp.tzinfo is not None
+
+
+def assessment(source: dict[str, Any]) -> str:
+    """Expose a bounded media assessment independently of owner admission."""
+    proof = source.get("verification")
+    if not isinstance(proof, dict):
+        return "unknown"
+    if _verified(proof):
+        return "approved"
+    status = proof.get("status")
+    return status if status in ("candidate", "rejected") else "unknown"
 
 
 class SourcePolicy:

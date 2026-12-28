@@ -1,3 +1,4 @@
+# Copyright (c) 2026 alex-mextner
 """Run the actual fireplace YAML through HA Script at its power/playback boundaries."""
 
 from __future__ import annotations
@@ -699,6 +700,30 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
         await self.launch("dynamic-title")
         self.assertEqual(self.completed, [True])
         self.assertEqual(self.launches()[0]["fireplace_request"]["id"], "dynamic-title")
+
+    async def test_owner_selected_rejected_source_keeps_truthful_public_assessment(
+        self,
+    ) -> None:
+        assessment = {
+            "selection_basis": "user_selected",
+            "verification_status": "rejected",
+        }
+        self.rest_overrides = dict(assessment)
+        self.sensor_overrides = dict(assessment)
+        await self.launch("owner-selected-reference")
+        self.assertEqual(self.completed, [True])
+        sensor = self.hass.states.get(READINESS)
+        self.assertEqual(sensor.state, "playing")
+        published = self.package["rest"][0]["sensor"][0]["json_attributes"]
+        for name, value in assessment.items():
+            self.assertIn(name, published)
+            self.assertEqual(sensor.attributes[name], value)
+        descriptions = " ".join(
+            self.package["script"][name]["description"]
+            for name in ("living_room_fireplace", "living_room_fireplace_next")
+        )
+        self.assertNotIn("проверенн", descriptions)
+        self.assertNotIn("настоящ", descriptions)
 
     async def test_valid_rest_receipt_cannot_hide_invalid_sensor_proof(self) -> None:
         invalid = (

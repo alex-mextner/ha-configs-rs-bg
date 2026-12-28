@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "source_id": "local-fogforest-christmas-room-30m",
+  "advertised_option_label": "1920x1080p",
+  "before": {
+    "observed_at_utc": "2026-12-06T17:27:43.126474+00:00",
+    "width": 1024,
+    "height": 768,
+    "screen_mode": "1024x768 @ 60.000000 Hz",
+    "settings": {
+      "videoscreen.resolution": 38,
+      "videoscreen.screenmode": "DESKTOP"
+    },
+    "video_view": {
+      "nonlinearstretch": false,
+      "pixelratio": 1.0,
+      "verticalshift": 0.0,
+      "viewmode": "normal",
+      "zoom": 1.0
+    },
+    "native_file_identity_sha256": "dea8c20f34edff263fc1c140481ad1dc4a02309f38f2c3efc392418666e14113",
+    "playback_time": {
+      "hours": 0,
+      "milliseconds": 357,
+      "minutes": 12,
+      "seconds": 50
+    },
+    "speed": 1,
+    "repeat": "off"
+  },
+  "after": {
+    "observed_at_utc": "2026-12-06T17:27:44.885431+00:00",
+    "width": 1920,
+    "height": 1080,
+    "screen_mode": "1920x1080 @ 60.000000 Hz",
+    "settings": {
+      "videoscreen.resolution": 17,
+      "videoscreen.screenmode": "0192001080060.00000pstd"
+    },
+    "video_view": {
+      "nonlinearstretch": false,
+      "pixelratio": 1.0,
+      "verticalshift": 0.0,
+      "viewmode": "normal",
+      "zoom": 1.0
+    },
+    "native_file_identity_sha256": "dea8c20f34edff263fc1c140481ad1dc4a02309f38f2c3efc392418666e14113",
+    "playback_time": {
+      "hours": 0,
+      "milliseconds": 790,
+      "minutes": 12,
+      "seconds": 51
+    },
+    "speed": 1,
+    "repeat": "off"
+  },
+  "confirmed": true,
+  "same_file": true,
+  "advanced_seconds": 1.433
+}
