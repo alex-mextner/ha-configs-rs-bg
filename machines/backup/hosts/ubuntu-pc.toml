@@ -28,19 +28,30 @@ exclude = [
   "/home/ultra/.config/tg-cli/ha-source",
 ]
 
-[[dumps]]
-type = "postgres"
-name = "aisis-quasar"
-container = "aisis-yandex-postgres-1"
-database = "quasar"
-user = "quasar"
-
-[[dumps]]
-type = "postgres"
-name = "aisis-quasar-stage"
-container = "aisis-yandex-postgres-1"
-database = "quasar_stage"
-user = "quasar"
+# AISIS is on hold since 29 Dec 2026 (owner): its Postgres container stays stopped, so these dumps are off. The last
+# dumps of both databases stay in the staging dir of this install, which every nightly snapshot includes. A reinstalled
+# or wiped state dir loses them from new nightly snapshots without any failure, so they are also pinned in snapshot
+# 35e4d1fd, which holds only the staging dir and only the tag `aisis-hold`; retention forgets `nightly` and `dumps-only`
+# snapshots, so it stays. It was made with `homelab-backup restic backup --host ubuntu-pc --tag aisis-hold
+# <state_dir>/staging`: never pin by adding the tag to a nightly snapshot, that one would still be forgotten.
+# To get the dumps back (<dir>/<state_dir>/staging/aisis-quasar.pgdump and aisis-quasar-stage.pgdump):
+#   homelab-backup restic restore 35e4d1fd --target <dir> --verify
+# When AISIS is enabled again: check that the live databases hold their data (restore the pinned dumps if not), then
+# uncomment both entries, apply with `machines/backup/debian/install.sh ubuntu-pc --commit` (the timer reads the
+# installed config.json, not this file) and check that the next run dumps both.
+# [[dumps]]
+# type = "postgres"
+# name = "aisis-quasar"
+# container = "aisis-yandex-postgres-1"
+# database = "quasar"
+# user = "quasar"
+#
+# [[dumps]]
+# type = "postgres"
+# name = "aisis-quasar-stage"
+# container = "aisis-yandex-postgres-1"
+# database = "quasar_stage"
+# user = "quasar"
 
 # copy the Tasks puller's encrypted sets to <remote>:<folder_prefix>-ubuntu-pc/tasks (one host is enough: both pullers hold the same sets)
 [tasks_offsite]

@@ -42,7 +42,7 @@ with a `SHA256SUMS`, is part of every snapshot. Temp files (restic's packs, SQLi
 | odroidn2 | Postgres `hga` (container `homeassistant-hga-postgres-1`) | pg_dump | small |
 | odroidn2 | `/etc`, `/var/spool/cron` (Armbian), `/var/lib/nixos`, `/var/lib/tailscale`, `/var/lib/bluetooth` (NixOS) | files | ~5 MB |
 | odroidn2 (NixOS) | `~/.local/bin` (host helpers), `~/odroid-overlay`, home-lan DHCP/DNS config and leases, `~/.kodi/userdata` | files | small |
-| ubuntu-pc | Postgres `quasar`, `quasar_stage` (container `aisis-yandex-postgres-1`) | pg_dump | ~16 MB |
+| ubuntu-pc | Postgres `quasar`, `quasar_stage` (container `aisis-yandex-postgres-1`): dumps off while AISIS is on hold (since 29 Dec 2026). The last dumps are pinned in the snapshot tagged `aisis-hold` (restore and re-enable steps: `hosts/ubuntu-pc.toml`) | pg_dump | ~16 MB |
 | ubuntu-pc | `~/.config/tasks-backup` (age key!), `~/.config/tg-cli`, `~/.ssh`, aisis `compose.yaml` | files | <1 MB |
 | ubuntu-pc | Tasks backup sets from the puller → `gdrive:homelab-backup-ubuntu-pc/tasks` | rclone copy, hourly | ~390 MB |
 | bananapi-m4 | `/etc`, `/var/spool/cron`, `/srv/compose` (cloudflared), `~/.config` | files | small |
