@@ -37,6 +37,7 @@ def run(
     return subprocess.run(
         ["bash", str(SCRIPT)],
         capture_output=True,
+        check=False,
         text=True,
         env={"PATH": os.environ["PATH"], "PROC_DIR": str(tmp_path), **env},
     )
@@ -56,7 +57,9 @@ def test_healthy_host_passes(tmp_path):
     )
     env = {"PATH": os.environ["PATH"], "PROC_DIR": str(tmp_path)}
     assert (
-        subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True).returncode
+        subprocess.run(
+            ["bash", str(SCRIPT)], env=env, capture_output=True, check=False
+        ).returncode
         == 0
     )
 
