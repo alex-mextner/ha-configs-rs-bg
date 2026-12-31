@@ -17,7 +17,7 @@ HEALTHY = {
     "memory_some": ("0", "0"),
     "cpu": ("1", "1"),
     "swap_free": "50000",
-    "load": "0.10",
+    "load": "0.10 0.10 0.10",
 }
 
 
@@ -45,7 +45,8 @@ class ResourceCheckTest(unittest.TestCase):
         (proc / "pressure" / "cpu").write_text(psi("some", *values["cpu"]))
         meminfo = f"SwapTotal: 100000 kB\nSwapFree: {values['swap_free']} kB\n"
         (proc / "meminfo").write_text(meminfo)
-        (proc / "loadavg").write_text(f"0 0 {values['load']} 1/1 1\n")
+        one, five, fifteen = str(values["load"]).split()
+        (proc / "loadavg").write_text(f"{one} {five} {fifteen} 1/1 1\n")
         env = {"PATH": "/usr/bin:/bin", "PROC_DIR": str(proc)}
         env["RESOURCE_CHECK_TEST"] = str(values.get("drill", "0"))
         return subprocess.run(  # noqa: S603 - our own script, fixed arguments
@@ -54,7 +55,12 @@ class ResourceCheckTest(unittest.TestCase):
 
     def test_healthy_or_recovered_host_passes(self) -> None:
         """An old spike leaves swap full and a high 5-minute average behind."""
-        for changes in ({}, {"swap_free": "500"}, {"io": ("1", "70")}):
+        for changes in (
+            {},
+            {"swap_free": "500"},
+            {"io": ("1", "70")},
+            {"load": "1 2 14"},  # a backlog that has cleared
+        ):
             with self.subTest(changes):
                 self.assertEqual(self.check(**changes).returncode, 0)
 
@@ -65,7 +71,7 @@ class ResourceCheckTest(unittest.TestCase):
             ({"io_some": ("41", "41")}, "some task waited on IO"),
             ({"memory_some": ("51", "51")}, "some task waited on memory"),
             ({"swap_free": "9500", "memory_some": ("6", "6")}, "swap 90.5%"),
-            ({"load": "9"}, "load15"),
+            ({"load": "9 10 3"}, "load 9"),
             ({"cpu": ("61", "61")}, "waited for a CPU"),
             ({"io": None}, "cannot read io"),
             ({"drill": "1"}, "drill"),
