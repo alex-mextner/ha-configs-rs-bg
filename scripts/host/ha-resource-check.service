@@ -1,0 +1,9 @@
+# User unit of ultra on odroidn2 (Armbian): ~/.config/systemd/user/. NixOS declares a system unit of the same name
+# (machines/odroid-n2plus). A failure of either is handled by service-failover (PC), which scans both.
+[Unit]
+Description=Check the ODROID for sustained memory, swap, IO or load pressure
+Documentation=https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/blob/main/scripts/host/ha-resource-check.sh
+
+[Service]
+Type=oneshot
+ExecStart=%h/homeassistant/scripts/host/ha-resource-check.sh

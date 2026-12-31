@@ -1,0 +1,12 @@
+# User timer of ultra on odroidn2 (Armbian). Install before deploying monitor packages without phone pushes:
+#   cp ~/homeassistant/scripts/host/ha-resource-check.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now ha-resource-check.timer
+[Unit]
+Description=Check the ODROID for resource pressure every 5 minutes
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
