@@ -57,6 +57,53 @@ print(" ".join(u for u in config["modules"]["systemd-units"]["system"] if not (u
 PY
 )
 expect "machine.toml: every systemd-units file exists (missing: ${missing:-none})" test -z "$missing"
+# timesyncd pauses while systemd-networkd calls the board offline (no cable in eth0, uplink on NetworkManager's Wi-Fi):
+# the clock drifted 54 s and MTProto clients stopped connecting (ULTRA-BOTS/HyperCalendarBot#1119).
+expect "machine.toml installs chrony as the board's time daemon" \
+	python3 -c 'import sys, tomllib; sys.exit("chrony" not in tomllib.load(open(sys.argv[1], "rb"))["modules"]["packages"]["install"])' "$toml"
+# Installed is not running: a chrony that is disabled, enabled only until reboot or stopped is drift, and install
+# enables and starts it. Running is not synchronized: install waits for that and fails when it never happens.
+expect "machine.toml switches the opt-in time-sync module on" \
+	python3 -c 'import sys, tomllib; sys.exit(tomllib.load(open(sys.argv[1], "rb"))["modules"]["time-sync"]["enabled"] is not True)' "$toml"
+mkdir -p "$WORK/stub"
+cat >"$WORK/stub/systemctl" <<'SH'
+#!/bin/sh
+echo "$*" >>"$STUB_LOG"
+case $1 in
+is-enabled)
+	case $STUB_STATE in
+	disabled) echo disabled && exit 1 ;;
+	runtime) echo enabled-runtime ;;
+	*) echo enabled ;;
+	esac
+	;;
+is-active) [ "$STUB_STATE" != stopped ] && [ "$STUB_STATE" != disabled ] ;;
+enable) [ "$STUB_STATE" != stopped ] || [ -z "${STUB_ENABLE_FAILS:-}" ] ;;
+esac
+SH
+printf '#!/bin/sh\n[ "$STUB_STATE" != unsynced ]\n' >"$WORK/stub/chronyc"
+chmod +x "$WORK/stub/systemctl" "$WORK/stub/chronyc"
+# time_sync STATE VERB: run the time-sync module against a chrony in STATE, recording the systemctl calls
+time_sync() {
+	: >"$WORK/systemctl.log"
+	PATH="$WORK/stub:$PATH" STUB_LOG="$WORK/systemctl.log" STUB_STATE="$1" module time-sync "$2" '{}'
+}
+for state in disabled runtime stopped; do
+	time_sync "$state" check
+	expect "time-sync check: a $state chrony is drift (exit 3)" test "$code" = 3
+	expect "  ... and check enables nothing" lacks "$(<"$WORK/systemctl.log")" "enable --now"
+	time_sync "$state" install
+	expect "  ... install succeeds" test "$code" = 0
+	expect "  ... and enables and starts it" grep -qx 'enable --now chrony.service' "$WORK/systemctl.log"
+done
+time_sync running check
+expect "time-sync check: an enabled, running chrony is ok" test "$code" = 0
+time_sync unsynced check
+expect "time-sync check: a running chrony that is not synchronized is drift (exit 3)" test "$code" = 3
+time_sync unsynced install
+expect "time-sync install: a chrony that never synchronizes fails the module" test "$code" != 0
+STUB_ENABLE_FAILS=1 time_sync stopped install
+expect "time-sync install: a chrony that cannot be started fails the module" test "$code" != 0
 hostfile=$(<"$MACHINES/backup/hosts/bananapi-m4.toml")
 for db in /srv/hyper-summary-bot/data/hyper-summary.db /var/www/ExpenseSyncBot/data/expenses.db \
 	/opt/hypercal/data/calendar.db; do

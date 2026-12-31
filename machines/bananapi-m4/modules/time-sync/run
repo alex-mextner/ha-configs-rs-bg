@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# time-sync: chrony.service enabled at boot, running and synchronized. [modules.packages] installs it (apt then removes
+# systemd-timesyncd, which pauses while systemd-networkd calls the board offline: ULTRA-BOTS/HyperCalendarBot#1119).
+# A module of its own: a failing Docker or bot module must not keep the clock unsynchronized.
+source "$(dirname "$0")/../../lib/common.sh" "$@"
+
+unit=chrony.service
+# the word, not the exit code: `enable --runtime` also exits 0 and is gone after a reboot
+if [[ $(systemctl is-enabled "$unit" 2>/dev/null) != enabled ]] || ! systemctl is-active -q "$unit"; then
+	drift "enable --now $unit" && systemctl enable --now "$unit"
+fi
+
+# synchronized TRIES: the daemon got within 0.5 s of its servers, asked once a second. A running daemon that reaches
+# no server (NTP blocked, link down) keeps a wrong clock.
+synchronized() { chronyc waitsync "$1" 0.5 0 1 >/dev/null 2>&1; }
+if ! synchronized 1; then
+	drift "wait up to 60 s for $unit to synchronize the clock" && synchronized 60
+fi
+finish

@@ -1,0 +1,5 @@
+description = "the time daemon (chrony, installed by packages) enabled, running and synchronized"
+order = 35
+# Opt-in: the ODROID reuses these modules and keeps its own time daemon, even if its machine file lags behind the code.
+enabled = false
+# No `requires`: an apt failure on an unrelated package must not keep an installed chrony stopped.
