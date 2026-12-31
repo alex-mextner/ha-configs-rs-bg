@@ -68,6 +68,10 @@ install = [
   # the bots: ExpenseSyncBot's origin web server; python3 runs the bots' deploy and retention scripts; sqlite3 for
   # consistent copies; unzip for the Bun release zips
   "caddy", "python3", "sqlite3", "unzip",
+  # time sync: chrony replaces systemd-timesyncd (apt removes it). timesyncd pauses while systemd-networkd reports the
+  # board offline, which it did here with no cable in eth0 and Wi-Fi (NetworkManager) as the uplink: the clock drifted
+  # 54 s behind and MTProto clients stopped connecting (ULTRA-BOTS/HyperCalendarBot#1119)
+  "chrony",
   # ExpenseSyncBot renders tables with Playwright's headless Chromium (browser downloaded by the bot's own Playwright
   # into /var/www/.cache): the libraries and fonts `playwright install-deps --dry-run chromium` lists for trixie,
   # without xvfb (headless only)
@@ -114,6 +118,10 @@ permit_root_login = "prohibit-password"
 # Only the people log in: a service user whose home its own jobs can write (www-data, the runner users) cannot turn a
 # planted authorized_keys into a shell or a port forward.
 allow_users = ["ultra", "root"]
+
+# chrony (installed by packages) enabled, running and synchronized
+[modules.time-sync]
+enabled = true
 
 [modules.zram]
 # 1.7 GB RAM, three bots: swap the size of RAM. zstd packs the bots' idle heaps ~4x (measured 2026-11-20: 869 MB of

@@ -43,6 +43,7 @@ independent modules still converge. Everything except `list` needs root (`sudo`)
 | 20 | `apt-sources` | deb822 repositories; the signing key is written only if its fingerprint equals the declared one (Docker CE, Tailscale) |
 | 25 | `service-users` | system users with fixed uids (`hsb`, `hcb-runner`, `hcb-qa`, and `hypercal` holding uid 999, the uid of HyperCalendarBot's container user, so that no package's system user gets it and with it the bot's data) |
 | 30 | `packages` | `install` (missing ones, `--no-install-recommends`) and `purge` lists |
+| 35 | `time-sync` | off unless the machine file switches it on: `chrony.service` enabled, running and synchronized (`chronyc waitsync`). `chrony` (installed by `packages`) replaces `systemd-timesyncd`, which pauses while `systemd-networkd` calls the board offline |
 | 40 | `users` | users, groups, sudo rule (validated by `visudo`), exclusive `authorized_keys`, lingering for `systemd --user`; a new user whose declared login shell is not usable yet gets `nologin` (useradd's default with `sudo = "nopasswd"`) |
 | 45 | `ssh-server` | sshd drop-in: no passwords, root only with a key, `AllowUsers` from `allow_users`; refuses while no allowed user with a key and a login shell (installed, in `/etc/shells`) can sudo (`nopasswd`, or `password` with a password set); `sshd -t` before reload |
 | 50 | `zram` | zram swap: Armbian's `/etc/default/armbian-zram-config` (applied at next boot), else zram-tools |

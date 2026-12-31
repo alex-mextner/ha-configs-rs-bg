@@ -41,3 +41,5 @@ enabled = false
 enabled = false
 [modules.actions-runners]
 enabled = false
+[modules.time-sync]
+enabled = false
