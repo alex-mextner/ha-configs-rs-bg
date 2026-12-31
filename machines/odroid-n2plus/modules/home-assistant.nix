@@ -270,9 +270,11 @@ in
   # ultra's Armbian crontab, every 5 minutes: local HA health with fix-all (scripts/ha_fail_safe_cron.sh) and the
   # end-to-end check of HA's external URL (scripts/dataplicity_watchdog.py).
   systemd.services.ha-fail-safe = ultraCheck "Home Assistant fail-safe check" "${checkout}/scripts/ha_fail_safe_cron.sh";
+  # Fails under sustained resource pressure; service-failover on the PC turns that into a repair session.
+  systemd.services.ha-resource-check = ultraCheck "ODROID resource pressure check" "${pkgs.bash}/bin/bash ${../../../scripts/host/ha-resource-check.sh}";
   systemd.services.ha-dataplicity-watchdog = ultraCheck "Home Assistant external URL watchdog" "${checkout}/scripts/dataplicity_watchdog.py";
   systemd.timers =
-    (lib.genAttrs [ "ha-fail-safe" "ha-dataplicity-watchdog" ] (_: {
+    (lib.genAttrs [ "ha-fail-safe" "ha-dataplicity-watchdog" "ha-resource-check" ] (_: {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnBootSec = "10min";

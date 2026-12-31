@@ -31,6 +31,26 @@ services:
         limits:
           memory: 256m
 
+  flaresolverr:
+    # What the board runs (an arm64 image of the same API as FlareSolverr).
+    image: ghcr.io/thephaseless/byparr:latest
+    shm_size: "1gb"
+    # The image healthcheck of Byparr (what the board runs) calls /health, which loads google.com in Firefox: it pushed
+    # this 4 GB board into swap, timed out, and autoheal restarted the container. Ask only whether the server answers:
+    # "/" is FlareSolverr's ready message and Byparr's redirect to /docs.
+    healthcheck:
+      test: ["CMD", "curl", "-fsSL", "-o", "/dev/null", "--max-time", "20", "http://127.0.0.1:8191/"]
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 120s
+    # one browser per request; a runaway one must not take the board with it
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    memswap_limit: 1g
+
   esphome:
     # dashboard ~20 MB; compiling a firmware (PlatformIO) peaks at several hundred MB
     deploy:

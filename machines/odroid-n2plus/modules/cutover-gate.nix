@@ -29,6 +29,7 @@ let
     "ha-mdns"
     "ha-fail-safe"
     "ha-dataplicity-watchdog"
+    "ha-resource-check"
     "home-lan"
     "printops"
     "printops-backup"
