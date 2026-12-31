@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart the idle AirPlay receiver so dbus-daemon drops its unread Avahi signals
+
+[Service]
+Type=oneshot
+ExecStart=%h/homeassistant/scripts/host/ha-airplay-recycle.sh

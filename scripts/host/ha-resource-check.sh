@@ -17,7 +17,7 @@ io_some_max=${IO_SOME_MAX:-40}
 mem_max=${MEM_FULL_MAX:-20}
 mem_some_max=${MEM_SOME_MAX:-50}
 swap_max=${SWAP_USED_MAX:-90}
-load_max=${LOAD15_MAX:-8}
+load_max=${LOAD_MAX:-8}
 cpu_max=${CPU_SOME_MAX:-60}
 
 # the lower of the 1 and 5 minute averages: high only when the stall has lasted AND is still going on (avg300 alone stays
@@ -31,7 +31,8 @@ mem=$(psi memory full)
 mem_some=$(psi memory some)
 cpu=$(psi cpu some)   # tasks waiting for a core: the load average misses a busy board that stays under its limit
 swap=$(awk '/^SwapTotal:/ { t=$2; seen=1 } /^SwapFree:/ { f=$2 } END { if (seen) printf "%.1f", t ? (t-f)*100/t : 0 }' "$proc/meminfo" 2>/dev/null)
-load=$(awk '{ print $3 }' "$proc/loadavg" 2>/dev/null)
+# the lower of the 1 and 5 minute averages, as above: load15 stays high long after a backlog has cleared
+load=$(awk '{ print ($1+0 < $2+0) ? $1 : $2 }' "$proc/loadavg" 2>/dev/null)
 
 bad=()
 # a reading that is missing is not a healthy one
@@ -45,10 +46,10 @@ over "$mem" "$mem_max" && bad+=("memory stalled ${mem}% for 5 min and still (lim
 # cold pages stay in swap long after a spike: a full swap is a fault only while something still waits for memory
 over "$swap" "$swap_max" && over "$mem_some" "${SWAP_MEM_MIN:-5}" && bad+=("swap ${swap}% used while memory stalls (limit ${swap_max})")
 over "$mem_some" "$mem_some_max" && bad+=("some task waited on memory ${mem_some}% for 5 min and still (limit ${mem_some_max})")
-over "$load" "$load_max" && bad+=("load15 ${load} (limit ${load_max})")
+over "$load" "$load_max" && bad+=("load ${load} for 5 min and still (limit ${load_max})")
 over "$cpu" "$cpu_max" && bad+=("tasks waited for a CPU ${cpu}% for 5 min and still (limit ${cpu_max})")
 
-echo "io_full=$io io_some=$io_some mem_some=$mem_some mem_full=$mem swap_used=$swap load15=$load cpu_some=$cpu"
+echo "io_full=$io io_some=$io_some mem_some=$mem_some mem_full=$mem swap_used=$swap load=$load cpu_some=$cpu"
 [ "${#bad[@]}" -eq 0 ] && exit 0
 printf 'resource alert: %s\n' "${bad[@]}" >&2
 exit 1
