@@ -1,8 +1,8 @@
 # rpi4: wall-display kiosk
 
 Raspberry Pi 4 Model B, 2 GB RAM, SD card, NixOS 26.05, Wi-Fi only. Its one job is the wall display:
-`cage` (Wayland) + Chromium full screen, without browser UI or cursor, on Home Assistant, logged in
-automatically. Reached as `root@rpi4.local` (mDNS) with a key from [`keys/`](keys/).
+`cage` (Wayland) + Chromium full screen, without browser UI or cursor, on Home Assistant. It uses an
+existing browser session when available. Reached as `root@rpi4.local` (mDNS) with a key from [`keys/`](keys/).
 
 Moved here from [alex-mextner/rpi-nixos-display](https://github.com/alex-mextner/rpi-nixos-display),
 which also ran k3s + ArgoCD on this Pi. Nothing in that cluster was in use (ArgoCD itself and a
@@ -20,7 +20,7 @@ modules/secrets.nix          sops-nix: decryption key = the Pi's SSH host key
 modules/wifi.nix             wpa_supplicant, password from the secret wifi-env; Wi-Fi power saving off
 modules/ssh.nix              sshd with keys/*.pub for root, avahi (rpi4.local)
 modules/kiosk.nix            cage (two patches) + Chromium --kiosk, CDP on 127.0.0.1:9222
-modules/kiosk-ha-login.*     Home Assistant auto-login: tokens into the tab's localStorage over CDP
+modules/kiosk-ha-login.*     optional Home Assistant auto-login, disabled in the current configuration
 modules/autoupgrade.nix      nightly nixos-rebuild switch from main of this repo
 modules/k3s-teardown.nix     one-time cleanup of the removed k3s cluster
 secrets/secrets.sops.yaml    ENCRYPTED secrets (sops, age), see below
@@ -35,8 +35,8 @@ scripts/check-secrets-encrypted.py   every value in a sops file is ciphertext (r
 `rpi4.kiosk` in [`configuration.nix`](configuration.nix):
 
 - `urls`: the pages; the first one is active, the others open in background tabs.
-- `homeAssistant.url`: the HA page out of `urls` that `kiosk-ha-login` signs in to with the secrets
-  `ha-username` and `ha-password`; `null` turns the auto-login off.
+- `homeAssistant.url`: `null` disables automatic sign-in without clearing the persistent Chromium
+  profile. The kiosk still opens the page in `urls` and uses any valid session already in the profile.
 - `agentTv.url`: the agent-tv dashboard as one more background tab (off by default). Put only the
   base URL there: the one-time `?token=` link is a secret, open it once over CDP and agent-tv keeps
   the key in a cookie of the kiosk profile.
@@ -54,7 +54,11 @@ nothing reaches `/nix/store`.
 | key | content |
 |---|---|
 | `wifi-env` | one line `WIFI_PSK=<Wi-Fi password>` (8-63 characters; everything after the first `=` counts) |
-| `ha-username`, `ha-password` | Home Assistant account of the kiosk auto-login |
+
+Use a dedicated non-admin account and certificate-validated HTTPS for any new kiosk session,
+whether signing in manually or enabling automatic sign-in. A new SD image does not carry the
+Chromium profile. Do not enter credentials into the default HTTP page; configure HTTPS first.
+When enabling automatic sign-in, set `ha-username` and `ha-password` for the dedicated account.
 
 Edit (sops finds `.sops.yaml` from the current directory):
 
@@ -116,8 +120,11 @@ prints the plan.
 ### If the host key is lost
 
 Make a new key, re-encrypt for it with a new data key (whoever has the lost card holds the old key),
-change the secrets themselves, then build and flash with it. `flash-sd.sh` only accepts a card that
-already carries a NixOS SD image (partitions `FIRMWARE` and `NIXOS_SD`); write a blank card once with
+change the secrets themselves, then build and flash with it. If an earlier setup used automatic
+Home Assistant sign-in, change that account's password and revoke its kiosk sessions before setting
+up the replacement: changing a SOPS recipient does not invalidate earlier credentials.
+`flash-sd.sh` only accepts a card that already carries a NixOS SD image (partitions `FIRMWARE`
+and `NIXOS_SD`); write a blank card once with
 `zstdcat result/sd-image/rpi4-kiosk.img.zst | sudo dd of=/dev/sdX bs=4M conv=fsync` first.
 
 ```sh
@@ -125,7 +132,7 @@ ssh-keygen -t ed25519 -N '' -C root@rpi4 -f ~/rpi4-hostkey
 ssh-to-age < ~/rpi4-hostkey.pub        # new age1...: put it into &rpi4 in .sops.yaml
 sops updatekeys secrets/secrets.sops.yaml
 sops rotate --in-place secrets/secrets.sops.yaml
-sops secrets/secrets.sops.yaml         # new Wi-Fi and HA passwords (change them on the router and in HA too)
+sops secrets/secrets.sops.yaml         # update Wi-Fi after changing its password on the router
 # commit, build the image, then:
 sudo bash scripts/flash-sd.sh --image result/sd-image/rpi4-kiosk.img.zst --hostkey ~/rpi4-hostkey \
   && shred -u ~/rpi4-hostkey ~/rpi4-hostkey.pub

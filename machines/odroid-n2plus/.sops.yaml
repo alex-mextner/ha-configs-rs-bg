@@ -1,8 +1,10 @@
 # sops: who can decrypt secrets/*.yaml (run sops from machines/odroid-n2plus, where this file is found).
 # After changing recipients: `sops updatekeys secrets/secrets.sops.yaml`.
+# When retiring a key, also run `sops rotate -i secrets/secrets.sops.yaml` to change the data key.
+# SOPS changes do not revoke external credentials; refresh them at their issuer when necessary.
 keys:
   # Admin: public half of the key in ~/.config/sops/age/keys.txt (the private one stays with the owner)
-  - &admin age17a82sdcw2rwalp5vkhz24n66kv6y53qcz0dk23japt0pp390as7sq32ze0
+  - &admin age13tc66p36fz6zgelrft8gc4nkpyvgvqzc8uwze53p40a3s7e3adpqgya5sf
   # odroidn2: ssh-to-age of its /etc/ssh/ssh_host_ed25519_key.pub, the Armbian install's host key, which
   # MIGRATION.md carries over to NixOS.
   - &odroidn2 age14mdcjuajat07jdg3gu74qjl2jfw8sf4ytjkuseeevhqrxmnwt9aqsxdwf9

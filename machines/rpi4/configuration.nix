@@ -1,5 +1,5 @@
 # Host config for rpi4: Raspberry Pi 4 Model B (2 GB) driving the wall display. Its only job is
-# the kiosk: cage + Chromium on Home Assistant, logged in by kiosk-ha-login. Ported from
+# the kiosk: cage + Chromium on Home Assistant, using an existing session when available. Ported from
 # https://github.com/alex-mextner/rpi-nixos-display (the state that ran on the Pi); the k3s +
 # ArgoCD cluster it also carried is gone (modules/k3s-teardown.nix clears what is left of it).
 { pkgs, ... }:
@@ -23,8 +23,8 @@ in
   rpi4.kiosk = {
     # The first page is the active one, the others open in background tabs.
     urls = [ homeAssistant ];
-    # null turns the auto-login off; otherwise it needs the secrets ha-username and ha-password.
-    homeAssistant.url = homeAssistant;
+    # Keep the browser's existing session without signing in with stored credentials.
+    homeAssistant.url = null;
   };
 
   # The image on the SD card was built from nixos-26.05; never change after the first install.
