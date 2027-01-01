@@ -46,7 +46,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T03:24:12.964630+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:26.434306+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:18.230371+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -80,7 +80,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T03:24:13.666190+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:27.113122+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:18.902676+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -430,7 +430,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T09:44:33.257002+00:00",
-      "metadata_checked_at": "2026-11-29T09:44:33.257002+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:19.606461+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -439,7 +439,6 @@
         "room_unverified",
         "video_repeat_unverified",
         "audio_repeat_unverified",
-        "ai_disclosure_unchecked",
         "watch_metadata_unavailable"
       ],
       "verification": {
@@ -1037,17 +1036,221 @@
           "https://www.youtube.com/watch?v=xV1sjxZ2DkM"
         ]
       }
+    },
+    {
+      "youtube_id": "s_dCsO8fTnw",
+      "id": "youtube-s_dCsO8fTnw",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=s_dCsO8fTnw",
+      "title": "Autumn Waterfall Ambience – Peaceful Halloween Night at the Plymouth Grist Mill",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2027-01-01T17:40:14.405295+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:14.405295+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCZpe0xr8vHFKI7JgPH29xGg",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=s_dCsO8fTnw"
+        ]
+      }
+    },
+    {
+      "youtube_id": "8SXf_i0Expg",
+      "id": "youtube-8SXf_i0Expg",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=8SXf_i0Expg",
+      "title": "Real Campfire by the Still River — Dark Night Ambience | Soothing Nature (4K)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2027-01-01T17:40:15.079216+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:15.079216+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCflxoE14C6zalJV8s4UXJJA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=8SXf_i0Expg"
+        ]
+      }
+    },
+    {
+      "youtube_id": "aa2guqiC1-Q",
+      "id": "youtube-aa2guqiC1-Q",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=aa2guqiC1-Q",
+      "title": "4K HDR Real Fireplace with White Birch (5 Hours) – No Loop, No AI | Crackling Fire Sounds for Sleep",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2027-01-01T17:40:15.656270+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:15.656270+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=real%20fireplace%20room%20no%20loop%20camera%20recording",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=aa2guqiC1-Q"
+        ]
+      }
+    },
+    {
+      "youtube_id": "w3j6dMm1-fU",
+      "id": "youtube-w3j6dMm1-fU",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=w3j6dMm1-fU",
+      "title": "Real Wood Burning Fireplace 4K 🔥 Crackling Fire Sounds for Deep Sleep | No Ads",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2027-01-01T17:40:16.210961+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:16.210961+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=English%20pub%20fireplace%20real%20fire%20no%20music",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=w3j6dMm1-fU"
+        ]
+      }
+    },
+    {
+      "youtube_id": "H7ekYNah3Fg",
+      "id": "youtube-H7ekYNah3Fg",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=H7ekYNah3Fg",
+      "title": "🔴 [LIVE 24/7] Cosy Winter Cabin Lofi Radio ❄️🔥 Fireplace, Snowfall & Beats to Study/Sleep",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2027-01-01T17:40:17.020003+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:17.020003+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=cabin%20fireplace%20full%20room%20real%20recording",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=H7ekYNah3Fg"
+        ]
+      }
+    },
+    {
+      "youtube_id": "Sssjwiix_cM",
+      "id": "youtube-Sssjwiix_cM",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=Sssjwiix_cM",
+      "title": "NYC Night Ambience - Open Window City Sounds for Sleep & Relaxation (4K ASMR)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2027-01-01T17:40:17.694674+00:00",
+      "metadata_checked_at": "2027-01-01T17:40:17.694674+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCZpe0xr8vHFKI7JgPH29xGg",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=Sssjwiix_cM"
+        ]
+      }
     }
   ],
   "policy": "Candidate queue only. No metadata-based playback admission.",
-  "updated_at": "2026-12-02T07:12:43.158855+00:00",
+  "updated_at": "2027-01-01T17:40:19.607403+00:00",
   "last_run": {
-    "source_sha": "e3a3c6e2a5c099c90db2a7366b81cb1ecb95327e",
-    "run_id": "46830714633",
-    "indexed": 53,
+    "source_sha": "c2977fa1ea9fae6a5c4210dd9672e0d6fc64f8fb",
+    "run_id": "53174726921",
+    "indexed": 50,
     "new_candidates": 6,
     "metadata_retries": 3,
-    "bytes_downloaded": 17061086,
+    "bytes_downloaded": 16708998,
     "full_media_downloaded": false,
     "status": "completed",
     "errors": []
