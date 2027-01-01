@@ -88,7 +88,7 @@ ingress:
     require_admin: true
     title: Transmission
     icon: mdi:download-network
-    url: http://172.20.0.1:9091
+    url: http://127.0.0.1:9091
     index: /transmission/web/
     work_mode: ingress
     ui_mode: normal
@@ -185,6 +185,7 @@ yandex_station:
   # (verified 2026-09-26).
 
 rutracker_transmission:
+  host: 127.0.0.1
   flaresolverr_url: "http://127.0.0.1:8191/v1"
   host_login_url: !secret rutracker_browser_login_url
   host_actions_token: !secret host_actions_token
