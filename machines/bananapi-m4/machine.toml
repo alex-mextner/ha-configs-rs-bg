@@ -86,11 +86,14 @@ sudo = "nopasswd"
 # systemd --user keeps running with nobody logged in (the `computer` tool, user timers)
 linger = true
 authorized_keys = [
-  # ubuntu-pc (~/.ssh/id_ed25519.pub)
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMdEyhpamHIpibpBBnExkEe/sTf4ga0frBRWEQhBLQtD ultra@home",
-  # https://github.com/alex-mextner.keys
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINpnCxVsKPqVbKHtg5fKYabNIO8Ue8qYMkeJh/UFNtLd",
+  # Windows operator
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGpvc8Es/UxcnDgKsAn84iu+oofvL0yWbDOxTie4aTwC",
+  # Primary operator
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIADnizWiqg6ER9MptcJZJ3RSxRh+tA3wktVpVVVguY/M",
+  # Backup operator
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJt0TSFtOtXdUcwF38bjRNkNaBbBEXgDg1kMK8Aq5Giy",
+  # Mobile operator
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ+7HMHqd/YcxRyIdnitdj3RA1WAqw1IN1ApJHHHW8er",
 ]
 
 # Root login with the same keys as ultra (who has NOPASSWD sudo anyway): the bots' ops tooling and incident sessions
@@ -98,9 +101,10 @@ authorized_keys = [
 [[modules.users.users]]
 name = "root"
 authorized_keys = [
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMdEyhpamHIpibpBBnExkEe/sTf4ga0frBRWEQhBLQtD ultra@home",
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINpnCxVsKPqVbKHtg5fKYabNIO8Ue8qYMkeJh/UFNtLd",
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGpvc8Es/UxcnDgKsAn84iu+oofvL0yWbDOxTie4aTwC",
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIADnizWiqg6ER9MptcJZJ3RSxRh+tA3wktVpVVVguY/M",
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJt0TSFtOtXdUcwF38bjRNkNaBbBEXgDg1kMK8Aq5Giy",
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ+7HMHqd/YcxRyIdnitdj3RA1WAqw1IN1ApJHHHW8er",
 ]
 
 [modules.login-shell.shells]
