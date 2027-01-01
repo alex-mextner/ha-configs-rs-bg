@@ -52,6 +52,10 @@ services:
     memswap_limit: 1g
 
   esphome:
+    # HA reaches the dashboard as esphome:6052 on ha-net (admin-only sidebar panel); it is not published to the
+    # home network. From a PC: ssh -L 6052:127.0.0.1:6052 <board>
+    ports: !override
+      - "127.0.0.1:6052:6052"
     # dashboard ~20 MB; compiling a firmware (PlatformIO) peaks at several hundred MB
     deploy:
       resources:
@@ -104,6 +108,13 @@ services:
     # WebRTC candidates must name this host: 192.168.0.39 (LAN) and its tailnet name (in go2rtc.yaml, not in git).
     volumes:
       - /home/ultra/odroid-overlay/go2rtc.yaml:/config/go2rtc.yaml:ro
+    # HA and 3d-cli use the API and the RTSP restream on the docker network or 127.0.0.1; only WebRTC (8555) is
+    # needed from the home network and the tailnet.
+    ports: !override
+      - "127.0.0.1:1984:1984"
+      - "127.0.0.1:8554:8554"
+      - "8555:8555/tcp"
+      - "8555:8555/udp"
     deploy:
       resources:
         limits:

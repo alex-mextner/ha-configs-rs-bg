@@ -36,9 +36,9 @@ ext4 root partition.
 |---|---|---|---|
 | Home Assistant 2026.9.3 | Compose `homeassistant` (`ha-compose.service`), host network, privileged | 8123, 21064-21065 (HomeKit) | `~/homeassistant` (the HA config checkout: `.storage`, `home-assistant_v2.db`, `zigbee.db`, `secrets.yaml`, `.env`) |
 | Music Assistant 2.10.4 | Compose, host network, root (AirPlay PTP) | 8095, 8097, 319-320/udp | `~/music-assistant` |
-| ESPHome | Compose | 6052 | `~/esphome` |
+| ESPHome | Compose | 127.0.0.1:6052 (use the HA sidebar or `ssh -L`) | `~/esphome` |
 | HGA Postgres (pgvector 17) | Compose, ha-net only | - | `~/hga-postgres` (uid 999) |
-| go2rtc, u1-camera-proxy, printer-proxy | Compose (3d-cli include) | 1984, 8554, 8555 | `~/odroid-overlay/go2rtc.yaml` |
+| go2rtc, u1-camera-proxy, printer-proxy | Compose (3d-cli include) | 127.0.0.1:1984 (API), 127.0.0.1:8554 (RTSP), 8555 (WebRTC) | `~/odroid-overlay/go2rtc.yaml` |
 | avahi-reflector, ha-docker-dns (CoreDNS of ha-net), bgutil-pot, ssh-server | Compose | 2222, 127.0.0.1:4416 | `~/ssh-data` |
 | DHCP (dnsmasq), DNS relay, TLS front | Compose `home-lan` | 67/udp, 192.168.0.39:53, 192.168.0.39:443 | `~/.local/share/home-lan` (config, static leases), `~/.local/state/home-lan/dhcp/dnsmasq.leases` |
 | PrintOps API, Spoolman | Compose `printops` | 8765, 7912 | `~/printops/data` |
